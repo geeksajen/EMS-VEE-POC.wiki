@@ -1,4 +1,4 @@
-[🏠 Home](Home.md) › **05 · UI 設計與未來發展**
+[🏠 Home](Home) › **05 · UI 設計與未來發展**
 
 # 05 · UI 設計與未來發展
 
@@ -356,7 +356,7 @@ flowchart TD
 **實作要點**：
 - 新增 `AuditAction.BACKFILL` 與系統 reason code `AUTO_BACKFILL`（加入 `SYSTEM_REASON_CODES`，人員不可使用）。
 - **人工決策優先**：已編輯或已核准的點絕不自動覆蓋，只發出重新確認的提示。
-- 補傳後可以順便解決 [04 · 能量守恆](04-Estimation-and-Audit-Trail.md) 的問題，因為真實的區間值回來了。
+- 補傳後可以順便解決 [04 · 能量守恆](04-Estimation-and-Audit-Trail) 的問題，因為真實的區間值回來了。
 
 ### 8.2 ② 總分表平衡檢查（Sum Check）
 
@@ -470,9 +470,9 @@ GROUP BY bucket, meter_id;
 | 改進 | 說明 |
 |---|---|
 | 規則依電錶設定 | `config.py` 的參數改成資料表，每顆電錶可以有自己的凍結門檻、尖峰比例 |
-| 依異常類型限制動作 | 例如 `NEGATIVE_DELTA` 禁止「核准原始值」（見 [03](03-Anomaly-Patterns-and-Detection.md)） |
-| kW / kWh 交叉驗證 | `kWh ≈ 平均 kW × 0.25`，矛盾時標記（見 [03 · 超限值](03-Anomaly-Patterns-and-Detection.md)） |
-| 能量守恆分攤 | 用暫存器差分校正推估總量（見 [04](04-Estimation-and-Audit-Trail.md)） |
+| 依異常類型限制動作 | 例如 `NEGATIVE_DELTA` 禁止「核准原始值」（見 [03](03-Anomaly-Patterns-and-Detection)） |
+| kW / kWh 交叉驗證 | `kWh ≈ 平均 kW × 0.25`，矛盾時標記（見 [03 · 超限值](03-Anomaly-Patterns-and-Detection)） |
+| 能量守恆分攤 | 用暫存器差分校正推估總量（見 [04](04-Estimation-and-Audit-Trail)） |
 | 假日行事曆 | 同類日推估時排除國定假日 |
 | 天氣正規化 | 空調負載以氣溫為自變數推估 |
 | 登入與權限 | `actor_id` 由身分驗證決定；角色區分檢視 / 編輯 / 核准；重大修改需四眼原則 |
@@ -513,7 +513,7 @@ GROUP BY bucket, meter_id;
 
 ---
 
-**⬅ 上一章** [04 · 推估與稽核軌跡](04-Estimation-and-Audit-Trail.md) ｜ [🏠 Home](Home.md)
+**⬅ 上一章** [04 · 推估與稽核軌跡](04-Estimation-and-Audit-Trail) ｜ [🏠 Home](Home)
 
 [src-app]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/frontend/src/App.tsx
 [src-queue]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/frontend/src/components/ExceptionQueue.tsx

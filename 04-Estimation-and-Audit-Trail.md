@@ -1,4 +1,4 @@
-[🏠 Home](Home.md) › **04 · 推估與稽核軌跡**
+[🏠 Home](Home) › **04 · 推估與稽核軌跡**
 
 # 04 · 推估與稽核軌跡
 
@@ -504,7 +504,7 @@ LIMIT 1;
 
 ---
 
-**⬅ 上一章** [03 · 異常型態與偵測](03-Anomaly-Patterns-and-Detection.md) ｜ [🏠 Home](Home.md) ｜ **下一章 ➡** [05 · UI 設計與未來發展](05-UI-Design-and-Next-Steps.md)
+**⬅ 上一章** [03 · 異常型態與偵測](03-Anomaly-Patterns-and-Detection) ｜ [🏠 Home](Home) ｜ **下一章 ➡** [05 · UI 設計與未來發展](05-UI-Design-and-Next-Steps)
 
 [src-estimation]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/backend/app/vee/estimation.py
 [src-editing]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/backend/app/vee/editing.py

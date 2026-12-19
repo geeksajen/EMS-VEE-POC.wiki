@@ -86,11 +86,11 @@ flowchart LR
 
 | 章節 | 你會學到 | 主要對應程式碼 |
 |---|---|---|
-| [01 · EMS 資料清洗基礎](01-EMS-Data-Cleaning-Basics.md) | EMS 時序資料與商業資料清洗的差異、kWh 與 kW 的物理特性、15 分鐘網格與 UTC、物理邊界驗證 | `series.py`、`config.py`、`models.py` 的 `UTCDateTime` |
-| [02 · VEE 流程與架構](02-VEE-Workflow-and-Architecture.md) | VEE 標準流程、`vee_status` 狀態機、資料庫 Schema（ER 圖）、Raw / Golden Record 分層 | `models.py`、`ledger.py`、`schema_postgres.sql` |
-| [03 · 異常型態與偵測](03-Anomaly-Patterns-and-Detection.md) | 歸零、斷線尖峰、凍結值、超限值的成因與偵測、`quality_code` 位元遮罩 | `validation.py` 的 `evaluate()`、`quality.py`、`seed_data.py` |
-| [04 · 推估與稽核軌跡](04-Estimation-and-Audit-Trail.md) | 線性內插 vs 同類日平均、能量守恆陷阱、人工編輯流程、稽核在 ISO 50001 / 碳盤查的價值 | `estimation.py`、`editing.py`、`schemas.py` 的 `EditRequest` |
-| [05 · UI 設計與未來發展](05-UI-Design-and-Next-Steps.md) | 異常佇列、ECharts 多圖層與框選、稽核抽屜的 UX 設計；往商業級 EMS 演進的方向 | `frontend/src/components/*`、`reporting.py` |
+| [01 · EMS 資料清洗基礎](01-EMS-Data-Cleaning-Basics) | EMS 時序資料與商業資料清洗的差異、kWh 與 kW 的物理特性、15 分鐘網格與 UTC、物理邊界驗證 | `series.py`、`config.py`、`models.py` 的 `UTCDateTime` |
+| [02 · VEE 流程與架構](02-VEE-Workflow-and-Architecture) | VEE 標準流程、`vee_status` 狀態機、資料庫 Schema（ER 圖）、Raw / Golden Record 分層 | `models.py`、`ledger.py`、`schema_postgres.sql` |
+| [03 · 異常型態與偵測](03-Anomaly-Patterns-and-Detection) | 歸零、斷線尖峰、凍結值、超限值的成因與偵測、`quality_code` 位元遮罩 | `validation.py` 的 `evaluate()`、`quality.py`、`seed_data.py` |
+| [04 · 推估與稽核軌跡](04-Estimation-and-Audit-Trail) | 線性內插 vs 同類日平均、能量守恆陷阱、人工編輯流程、稽核在 ISO 50001 / 碳盤查的價值 | `estimation.py`、`editing.py`、`schemas.py` 的 `EditRequest` |
+| [05 · UI 設計與未來發展](05-UI-Design-and-Next-Steps) | 異常佇列、ECharts 多圖層與框選、稽核抽屜的 UX 設計；往商業級 EMS 演進的方向 | `frontend/src/components/*`、`reporting.py` |
 
 > [!TIP]
 > **建議閱讀順序**：01 → 02 建立概念與全貌；03 → 04 是演算法核心，最好搭配程式碼一起看；05 回到使用者介面，並思考 POC 與正式系統之間還差什麼。
@@ -124,7 +124,7 @@ flowchart LR
 | 推估後 KPI | 資料完整率 **100%**、推估資料佔比 **1.29%**、原始到達率仍為 99.50% |
 
 > [!NOTE]
-> 推估後「完整率」變成 100%，但「原始到達率」仍是 99.50%。這是刻意的設計：`MISSING` 位元在推估後**仍保留**在 `quality_code` 裡，報表永遠能分辨「真的收到」和「補出來的」。詳見 [03 · quality_code](03-Anomaly-Patterns-and-Detection.md#2-quality_code位元遮罩設計)。
+> 推估後「完整率」變成 100%，但「原始到達率」仍是 99.50%。這是刻意的設計：`MISSING` 位元在推估後**仍保留**在 `quality_code` 裡，報表永遠能分辨「真的收到」和「補出來的」。詳見 [03 · quality_code](03-Anomaly-Patterns-and-Detection#2-quality_code位元遮罩設計)。
 
 ---
 
@@ -132,18 +132,18 @@ flowchart LR
 
 | 檔案 | 角色 | 相關章節 |
 |---|---|---|
-| `backend/seed_data.py` | Mock 資料產生器：負載曲線 + 埋入異常 | [03](03-Anomaly-Patterns-and-Detection.md) |
-| `backend/app/config.py` | 所有 VEE 規則參數（門檻、推估上限） | [01](01-EMS-Data-Cleaning-Basics.md)、[03](03-Anomaly-Patterns-and-Detection.md) |
-| `backend/app/models.py` | 四張資料表 + 不可變 trigger + `UTCDateTime` | [02](02-VEE-Workflow-and-Architecture.md) |
-| `backend/app/quality.py` | `Quality` 位元遮罩、`VeeStatus`、reason codes | [03](03-Anomaly-Patterns-and-Detection.md) |
-| `backend/app/vee/series.py` | 時間網格、kWh 累積值 → 區間電量 | [01](01-EMS-Data-Cleaning-Basics.md) |
-| `backend/app/vee/validation.py` | **V**：缺值 / 負差分 / 尖峰 / 凍結 / 超額定 | [03](03-Anomaly-Patterns-and-Detection.md) |
-| `backend/app/vee/estimation.py` | **E**：線性內插、同類日平均 | [04](04-Estimation-and-Audit-Trail.md) |
-| `backend/app/vee/editing.py` | **E**：核准原始值、套用推估、手動覆寫 / 係數 | [04](04-Estimation-and-Audit-Trail.md) |
-| `backend/app/vee/ledger.py` | 生效表唯一寫入路徑 | [02](02-VEE-Workflow-and-Architecture.md)、[04](04-Estimation-and-Audit-Trail.md) |
-| `backend/app/vee/reporting.py` | KPI、異常事件合併 | [05](05-UI-Design-and-Next-Steps.md) |
-| `backend/schema_postgres.sql` | 同一套 Schema 的 PostgreSQL / TimescaleDB 版本 | [02](02-VEE-Workflow-and-Architecture.md)、[05](05-UI-Design-and-Next-Steps.md) |
-| `frontend/src/components/*` | KpiBar、ExceptionQueue、TimeSeriesChart、EditToolbar、EditDialog、AuditDrawer | [05](05-UI-Design-and-Next-Steps.md) |
+| `backend/seed_data.py` | Mock 資料產生器：負載曲線 + 埋入異常 | [03](03-Anomaly-Patterns-and-Detection) |
+| `backend/app/config.py` | 所有 VEE 規則參數（門檻、推估上限） | [01](01-EMS-Data-Cleaning-Basics)、[03](03-Anomaly-Patterns-and-Detection) |
+| `backend/app/models.py` | 四張資料表 + 不可變 trigger + `UTCDateTime` | [02](02-VEE-Workflow-and-Architecture) |
+| `backend/app/quality.py` | `Quality` 位元遮罩、`VeeStatus`、reason codes | [03](03-Anomaly-Patterns-and-Detection) |
+| `backend/app/vee/series.py` | 時間網格、kWh 累積值 → 區間電量 | [01](01-EMS-Data-Cleaning-Basics) |
+| `backend/app/vee/validation.py` | **V**：缺值 / 負差分 / 尖峰 / 凍結 / 超額定 | [03](03-Anomaly-Patterns-and-Detection) |
+| `backend/app/vee/estimation.py` | **E**：線性內插、同類日平均 | [04](04-Estimation-and-Audit-Trail) |
+| `backend/app/vee/editing.py` | **E**：核准原始值、套用推估、手動覆寫 / 係數 | [04](04-Estimation-and-Audit-Trail) |
+| `backend/app/vee/ledger.py` | 生效表唯一寫入路徑 | [02](02-VEE-Workflow-and-Architecture)、[04](04-Estimation-and-Audit-Trail) |
+| `backend/app/vee/reporting.py` | KPI、異常事件合併 | [05](05-UI-Design-and-Next-Steps) |
+| `backend/schema_postgres.sql` | 同一套 Schema 的 PostgreSQL / TimescaleDB 版本 | [02](02-VEE-Workflow-and-Architecture)、[05](05-UI-Design-and-Next-Steps) |
+| `frontend/src/components/*` | KpiBar、ExceptionQueue、TimeSeriesChart、EditToolbar、EditDialog、AuditDrawer | [05](05-UI-Design-and-Next-Steps) |
 
 ---
 
@@ -166,23 +166,20 @@ flowchart LR
 
 ## 如何發布到 GitHub Wiki
 
-GitHub Wiki 本身是一個獨立的 Git repository（`<repo>.wiki.git`）。第一次使用前，需先在 GitHub 網頁的 **Wiki** 分頁建立任一頁面以初始化。
+GitHub Wiki 本身是一個獨立的 Git repository（`<repo>.wiki.git`）。第一次使用前，需先在 repo 的 **Settings → General → Features** 勾選 **Wikis**，並在 **Wiki** 分頁建立任一頁面以初始化。
+
+本資料夾的頁面之間使用**相對 `.md` 連結**，在 VS Code 預覽與 GitHub repo 瀏覽時都能直接跳轉。但 **GitHub Wiki 會把 `.md` 結尾的連結導向原始 Markdown 檔（raw.githubusercontent.com），而不是渲染後的頁面**（2026-12-19 實測），所以同步到 Wiki 時，必須把 Wiki 那份的內部連結改成不帶副檔名：
 
 ```bash
 git clone git@github.com:geeksajen/EMS-VEE-POC.wiki.git
 cp wiki/*.md EMS-VEE-POC.wiki/
 cd EMS-VEE-POC.wiki
+sed -i -E 's/\]\(((Home|0[1-5]-[A-Za-z-]+))\.md(#[^)]*)?\)/](\1\3)/g' *.md   # 內部連結去掉 .md
 git add . && git commit -m "Sync wiki from main repo" && git push
 ```
 
-- 頁面之間使用**相對 `.md` 連結**（例如 `[02](02-VEE-Workflow-and-Architecture.md)`），在 VS Code 預覽與 GitHub repo 瀏覽時都能直接跳轉。
-- 原始碼連結使用指向 `main` 分支的完整 GitHub URL，因此在 Wiki 中也能正常開啟。
-- 若你的 Wiki 無法解析 `.md` 結尾的連結，可在複製後執行以下指令，把 Wiki 那份的內部連結改成不帶副檔名：
-
-```bash
-sed -i -E 's/\]\(((Home|0[1-5]-[A-Za-z-]+))\.md(#[^)]*)?\)/](\1\3)/g' EMS-VEE-POC.wiki/*.md
-```
+原始碼連結使用指向 `main` 分支的完整 GitHub URL，不受上述轉換影響，在 Wiki 中也能直接開啟。
 
 ---
 
-**下一章 ➡** [01 · EMS 資料清洗基礎](01-EMS-Data-Cleaning-Basics.md)
+**下一章 ➡** [01 · EMS 資料清洗基礎](01-EMS-Data-Cleaning-Basics)

@@ -1,4 +1,4 @@
-[🏠 Home](Home.md) › **02 · VEE 流程與架構**
+[🏠 Home](Home) › **02 · VEE 流程與架構**
 
 # 02 · VEE 流程與架構
 
@@ -240,7 +240,7 @@ erDiagram
 
 | 表 | 性質 | 粒度（Grain） | 誰會寫入 | 關鍵設計 |
 |---|---|---|---|---|
-| `meters` | 主檔 | 一顆電錶一列 | `seed()` | `max_rated_kw` 供驗證；`parent_meter_id` + `is_main_meter` 描述總分表階層（目前尚未用於驗證，見 [05 · Sum Check](05-UI-Design-and-Next-Steps.md)） |
+| `meters` | 主檔 | 一顆電錶一列 | `seed()` | `max_rated_kw` 供驗證；`parent_meter_id` + `is_main_meter` 描述總分表階層（目前尚未用於驗證，見 [05 · Sum Check](05-UI-Design-and-Next-Steps)） |
 | `telemetry_raw` | **唯寫不可變** | 每次「收到」一列 | `seed()`（正式系統為收集端） | 主鍵含 `ingested_at`，重送不覆蓋；kWh 存原始暫存器讀值 |
 | `telemetry_effective` | Golden Record，**唯一可變的表** | 每個 (電錶, 指標, 15 分鐘) 恰好一列 | `run_validation()` 建立；之後只有 `apply_change()` 能修改 | 包含沒收到資料的區間；kWh 存**區間電量**；`version` 遞增 |
 | `telemetry_audit_log` | **唯寫不可變** | 每「點」每「次變更」一列 | 只有 `apply_change()` | `batch_id` 把一次操作的多個點串起來 |
@@ -383,7 +383,7 @@ transaction. Nothing else in the code base updates telemetry_effective.
 ```
 
 > [!IMPORTANT]
-> **單一寫入路徑帶來的長期好處**：未來要加「關帳鎖定」「四眼原則審核」「變更通知」時，只要改 `apply_change()` 一個函式，所有推估與編輯就自動遵守。這是 [05 · Period Lock](05-UI-Design-and-Next-Steps.md) 能低成本實作的前提。
+> **單一寫入路徑帶來的長期好處**：未來要加「關帳鎖定」「四眼原則審核」「變更通知」時，只要改 `apply_change()` 一個函式，所有推估與編輯就自動遵守。這是 [05 · Period Lock](05-UI-Design-and-Next-Steps) 能低成本實作的前提。
 
 ---
 
@@ -434,7 +434,7 @@ transaction. Nothing else in the code base updates telemetry_effective.
 
 ---
 
-**⬅ 上一章** [01 · EMS 資料清洗基礎](01-EMS-Data-Cleaning-Basics.md) ｜ [🏠 Home](Home.md) ｜ **下一章 ➡** [03 · 異常型態與偵測](03-Anomaly-Patterns-and-Detection.md)
+**⬅ 上一章** [01 · EMS 資料清洗基礎](01-EMS-Data-Cleaning-Basics) ｜ [🏠 Home](Home) ｜ **下一章 ➡** [03 · 異常型態與偵測](03-Anomaly-Patterns-and-Detection)
 
 [src-models]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/backend/app/models.py
 [src-ledger]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/backend/app/vee/ledger.py

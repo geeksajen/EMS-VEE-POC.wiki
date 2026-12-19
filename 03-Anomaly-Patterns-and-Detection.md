@@ -1,4 +1,4 @@
-[🏠 Home](Home.md) › **03 · 異常型態與偵測**
+[🏠 Home](Home) › **03 · 異常型態與偵測**
 
 # 03 · 異常型態與偵測
 
@@ -222,7 +222,7 @@ KWH_RANGE_TOLERANCE = 1.05          # interval kWh may not exceed rated_kW * 0.2
 > [!TIP]
 > **有換表紀錄時，正確值可以算出來。** 正確區間電量 =（舊表最終讀值 − 上一筆讀值）+（新表本次讀值 − 新表起始讀值）。在本例中，舊表最終讀值就是上一筆讀值、新表從 0 起算，所以正確值正好是 **12.582 kWh**。若現場確認了換表資料，用「手動修改數值 → 指定數值 12.582」搭配 `METER_EXCHANGE` reason code，會比任何推估都精確。
 
-在前端，這個極端值不會把圖表壓扁：`TimeSeriesChart.tsx` 的 `computeScale()` 以 P95 計算穩健的 y 軸範圍，超出刻度的點會以圖釘標在圖表邊緣並標註「↓ 原始 −483,709」（見 [05 · UI 設計](05-UI-Design-and-Next-Steps.md)）。
+在前端，這個極端值不會把圖表壓扁：`TimeSeriesChart.tsx` 的 `computeScale()` 以 P95 計算穩健的 y 軸範圍，超出刻度的點會以圖釘標在圖表邊緣並標註「↓ 原始 −483,709」（見 [05 · UI 設計](05-UI-Design-and-Next-Steps)）。
 
 ---
 
@@ -232,7 +232,7 @@ KWH_RANGE_TOLERANCE = 1.05          # interval kWh may not exceed rated_kW * 0.2
 
 - **缺值**：閘道器斷網、收集端當機、電錶斷電。
 - **kW 尖峰**：使用脈衝計數的系統，斷線期間累積的脈衝會在恢復時一次送出，造成恢復當下的數值暴衝。
-- **kWh 尖峰**：恢復後的第一筆差分 = 本次讀值 − 斷線前最後一筆讀值，必然包含整段斷線期間的電量（見 [01 · kWh 正規化](01-EMS-Data-Cleaning-Basics.md)）。
+- **kWh 尖峰**：恢復後的第一筆差分 = 本次讀值 − 斷線前最後一筆讀值，必然包含整段斷線期間的電量（見 [01 · kWh 正規化](01-EMS-Data-Cleaning-Basics)）。
 
 **本專案的注入方式**（情境 B）：
 
@@ -280,7 +280,7 @@ E 的 kW 與 kWh 形成很好的對比：**同一次斷線，kW 恢復後是正�
 **為什麼用中位數？** 中位數不受少數極端值影響。若參考期間剛好有一筆偏高的值，平均數會被拉高而漏抓尖峰，中位數則幾乎不受影響。
 
 > [!CAUTION]
-> **kWh 尖峰不是「錯誤資料」，而是「放錯位置的正確資料」。** 756.876 kWh 確實是這 9 個區間的總用電量。如果推估時把 9 個區間各自獨立估算，總和不會等於 756.876，就破壞了能量守恆。本專案目前就是這樣做的，詳見 [04 · 能量守恆陷阱](04-Estimation-and-Audit-Trail.md)。
+> **kWh 尖峰不是「錯誤資料」，而是「放錯位置的正確資料」。** 756.876 kWh 確實是這 9 個區間的總用電量。如果推估時把 9 個區間各自獨立估算，總和不會等於 756.876，就破壞了能量守恆。本專案目前就是這樣做的，詳見 [04 · 能量守恆陷阱](04-Estimation-and-Audit-Trail)。
 
 ---
 
@@ -428,7 +428,7 @@ kW 的尖峰判斷是「恢復後第一筆 > 2.5 × 前 8 筆乾淨值的中位�
 
 ---
 
-**⬅ 上一章** [02 · VEE 流程與架構](02-VEE-Workflow-and-Architecture.md) ｜ [🏠 Home](Home.md) ｜ **下一章 ➡** [04 · 推估與稽核軌跡](04-Estimation-and-Audit-Trail.md)
+**⬅ 上一章** [02 · VEE 流程與架構](02-VEE-Workflow-and-Architecture) ｜ [🏠 Home](Home) ｜ **下一章 ➡** [04 · 推估與稽核軌跡](04-Estimation-and-Audit-Trail)
 
 [src-validation]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/backend/app/vee/validation.py
 [src-quality]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/backend/app/quality.py

@@ -1,4 +1,4 @@
-[🏠 Home](Home.md) › **01 · EMS 資料清洗基礎**
+[🏠 Home](Home) › **01 · EMS 資料清洗基礎**
 
 # 01 · EMS 資料清洗基礎
 
@@ -23,7 +23,7 @@ flowchart LR
     H -.- E3["斷線 → 缺值<br/>恢復後補傳、重送"]
 ```
 
-本專案沒有真的接電錶，而是由 `seed_data.py` 產生「乾淨的真實負載」後，再刻意把上面這些錯誤**注入**到資料中（詳見 [03 · 異常型態與偵測](03-Anomaly-Patterns-and-Detection.md)）。
+本專案沒有真的接電錶，而是由 `seed_data.py` 產生「乾淨的真實負載」後，再刻意把上面這些錯誤**注入**到資料中（詳見 [03 · 異常型態與偵測](03-Anomaly-Patterns-and-Detection)）。
 
 本專案處理兩種指標，定義在 `quality.py`：
 
@@ -289,7 +289,7 @@ def load_raw_latest(db: Session, meter_id: str, metric_type: str) -> dict[dateti
 ```
 
 > [!NOTE]
-> **POC 的簡化**：Mock 資料的時間戳記都剛好落在網格上。真實電錶常回報 `13:14:58` 這種時間，需要先「吸附」（snap）到最近的網格點並檢查容許誤差。另外，延遲補傳的資料目前不會觸發重新驗證，這是 [05 · 未來發展](05-UI-Design-and-Next-Steps.md) 的第一個改造方向。
+> **POC 的簡化**：Mock 資料的時間戳記都剛好落在網格上。真實電錶常回報 `13:14:58` 這種時間，需要先「吸附」（snap）到最近的網格點並檢查容許誤差。另外，延遲補傳的資料目前不會觸發重新驗證，這是 [05 · 未來發展](05-UI-Design-and-Next-Steps) 的第一個改造方向。
 
 ---
 
@@ -331,7 +331,7 @@ KWH_RANGE_TOLERANCE = 1.05          # interval kWh may not exceed rated_kW * 0.2
 為什麼 kWh 要多乘 1.05？電錶本身有精度等級（例如 0.5 級、1 級），設備也可能短暫小幅超載，留一點容許空間可以避免大量誤判。
 
 > [!TIP]
-> **物理邊界不只額定容量。** 正式系統常見的物理驗證還包括：kW 與 kWh 的一致性（`kWh ≈ 平均 kW × 0.25`）、電壓 / 功率因數的合理範圍、總表 = 分表加總 + 損耗（Sum Check）。本專案只實作了額定容量檢查，其他方向見 [05 · 未來發展](05-UI-Design-and-Next-Steps.md)。
+> **物理邊界不只額定容量。** 正式系統常見的物理驗證還包括：kW 與 kWh 的一致性（`kWh ≈ 平均 kW × 0.25`）、電壓 / 功率因數的合理範圍、總表 = 分表加總 + 損耗（Sum Check）。本專案只實作了額定容量檢查，其他方向見 [05 · 未來發展](05-UI-Design-and-Next-Steps)。
 
 ---
 
@@ -365,7 +365,7 @@ kW 恢復後的第一筆通常是正常值（除非設備有脈衝暴衝，本�
 
 ---
 
-[🏠 Home](Home.md) ｜ **下一章 ➡** [02 · VEE 流程與架構](02-VEE-Workflow-and-Architecture.md)
+[🏠 Home](Home) ｜ **下一章 ➡** [02 · VEE 流程與架構](02-VEE-Workflow-and-Architecture)
 
 [src-series]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/backend/app/vee/series.py
 [src-config]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/backend/app/config.py
