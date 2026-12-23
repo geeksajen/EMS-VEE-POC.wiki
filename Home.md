@@ -103,7 +103,7 @@ flowchart LR
 | [08 · 平台管理與部署](08-Platform-and-Operations) | 角色與稽核身分、各電錶的規則、假日行事曆、資料庫升級、部署 | `auth/`、`settings.py`、`setup.py`、`migrate.py` |
 
 > [!TIP]
-> **建議閱讀順序**：01 → 02 建立概念與全貌；03 → 04 是演算法核心，最好搭配程式碼一起看；05 回到使用者介面；06 → 08 說明資料如何進出系統，以及如何管理與部署。只想知道畫面怎麼操作，請看[使用手冊](https://geeksajen.github.io/EMS-VEE-POC/manual.html)。
+> **建議閱讀順序**：01 → 02 建立概念與全貌；03 → 04 是演算法核心，最好搭配程式碼一起看；05 回到使用者介面；06 → 08 說明資料如何進出系統，以及如何管理與部署。想先看看系統的樣子，可以打開[線上示範](https://geeksajen.github.io/EMS-VEE-POC/demo/)；只想知道畫面怎麼操作，請看[使用手冊](https://geeksajen.github.io/EMS-VEE-POC/manual.html)。
 
 ---
 
@@ -162,6 +162,7 @@ flowchart LR
 | `backend/app/reports/`、`billing/` | 月報、月結、Excel、電費試算 | [07](07-Reports-Closing-and-Billing) |
 | `backend/app/auth/`、`settings.py`、`setup.py` | 登入與角色、設定、首次設定引導 | [08](08-Platform-and-Operations) |
 | `backend/app/migrate.py`、`backend/migrations/` | 資料庫結構升級 | [08](08-Platform-and-Operations) |
+| `backend/demo_snapshot.py`、`frontend/src/demo.ts` | 官網線上示範：把 API 的回應存成檔案給前端讀 | [08](08-Platform-and-Operations) |
 | `backend/schema_postgres.sql` | 核心資料表的 TimescaleDB 設計參考（不會被執行） | [02](02-VEE-Workflow-and-Architecture)、[05](05-UI-Design-and-Next-Steps) |
 | `frontend/src/components/*` | KpiBar、ExceptionQueue、TimeSeriesChart、EditToolbar、EditDialog、AuditDrawer | [05](05-UI-Design-and-Next-Steps) |
 

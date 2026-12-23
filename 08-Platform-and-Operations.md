@@ -110,11 +110,29 @@ flowchart LR
 | `docker compose up -d --build` | 自己的主機或客戶機房 |
 | `deploy/gcp.sh` | 沒有主機與網域時，用一個指令放上 Google Cloud 測試 |
 | GitHub Codespaces | 不需要主機的臨時試用 |
+| [線上示範](https://geeksajen.github.io/EMS-VEE-POC/demo/) | 只瀏覽畫面，不需要主機、登入或後端 |
 
 `deploy/backup.sh` 與 `deploy/restore.sh` 負責備份與還原。備份預設和資料庫在同一台主機，請另外複製一份。完整步驟見 [deploy/README.md](https://github.com/geeksajen/EMS-VEE-POC/blob/main/deploy/README.md)。
 
 > [!NOTE]
 > 後端設計為**單一程序**執行：監看資料夾的執行緒、匯入的互斥鎖和登入失敗次數都在程序內。要改成多程序，得先處理這三件事。
+
+### 線上示範
+
+GitHub Pages 只能放靜態檔案，所以官網的線上示範把 API 的回應預先存成檔案：
+
+```mermaid
+flowchart LR
+    S["demo_snapshot.py<br/>模擬資料 + 真正的 API"] -->|"JSON、Excel"| D["website/demo/data/"]
+    F["frontend<br/>npm run build:demo"] --> H["website/demo/"]
+    D --> P["GitHub Pages"]
+    H --> P
+```
+
+- [demo_snapshot.py][src-snapshot] 在暫存資料庫走一次月結流程：11 月匯入、修正、送審、核准；12 月匯入後只處理一部分，留下待處理的異常、不平衡和補傳比對。時鐘固定在 2026 年 12 月 15 日，所以每次產生的內容都相同。
+- 前端以 `--mode demo` 編譯時，`api.ts` 的 `request()` 會改用 [demo.ts][src-demo] 讀檔。異常與稽核的篩選在瀏覽器裡做；上傳與修改一律拒絕。
+- 數字全部由真正的後端算出，示範版沒有另一份計算程式。代價是新增查詢 API 時，要記得加進 `demo_snapshot.py`。
+- 如果規則改變後示範資料少了待處理的異常或已鎖定的月份，`check()` 會讓部署失敗，網站維持上一版。
 
 ---
 
@@ -150,4 +168,6 @@ flowchart LR
 [src-rules]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/backend/app/vee/rules.py
 [src-daytypes]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/backend/app/vee/day_types.py
 [src-migrate]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/backend/app/migrate.py
+[src-snapshot]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/backend/demo_snapshot.py
+[src-demo]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/frontend/src/demo.ts
 [src-compose]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/compose.yaml
