@@ -34,8 +34,8 @@ flowchart TD
     OK --> EFF[("telemetry_effective<br/>version = 1")]
     BAD --> EFF
 
-    EFF --> AUTO["run_auto_estimation()<br/>短段：線性內插<br/>長段：同類日平均"]
-    EFF --> HUMAN["覆核人員（前端）<br/>ACCEPT_RAW · ESTIMATE_LINEAR<br/>ESTIMATE_LIKE_DAY · MANUAL_OVERRIDE"]
+    EFF --> AUTO["run_auto_estimation()<br/>kWh 斷線：依電錶總量分攤<br/>短段：線性內插<br/>長段：同類日平均"]
+    EFF --> HUMAN["覆核人員（前端）<br/>ACCEPT_RAW · ESTIMATE_LINEAR<br/>ESTIMATE_LIKE_DAY · ESTIMATE_ALLOCATE<br/>MANUAL_OVERRIDE"]
     HUMAN --> EDIT["apply_edit()"]
 
     AUTO --> LED["ledger.apply_change()"]
@@ -48,43 +48,52 @@ flowchart TD
 
 | 決策 | 說明 | 程式碼位置 |
 |---|---|---|
-| 驗證是**純函式** | `evaluate(points, metric_type, rated_kw)` 不碰資料庫，只回傳 `list[int]`，容易單元測試 | `validation.py` |
-| 驗證是**增量且冪等**的 | 只為還沒有 effective 列的區間建立資料；重跑不會覆蓋人工編輯 | `run_validation()` 的 `existing` 集合 |
-| 驗證失敗 → `value = NULL` | 可疑值絕不冒充可用資料 | `value=None if bad else p.value` |
+| 驗證是**純函式** | `evaluate(points, metric_type, rules)` 不碰資料庫，只回傳 `list[int]`，容易單元測試 | `validation.py` |
+| 驗證是**增量且冪等**的 | 只為還沒有 effective 列的區間建立資料；重跑不會覆蓋人工編輯 | `_insert_new()` 的 `existing` 集合 |
+| 驗證失敗 → `value = NULL` | 可疑值絕不冒充可用資料 | `value=None if code else p.value` |
 | 推估與編輯共用同一個寫入點 | 兩者都呼叫 `ledger.apply_change()`，稽核行為一致 | `ledger.py` |
 | 推估值仍留在異常佇列 | `ESTIMATED` 也是佇列狀態之一，等待人工確認 | `reporting.py` 的 `QUEUE_STATUSES` |
 
-`run_validation()` 的核心片段，可以清楚看到「增量」與「NULL 化」兩個設計：
+`run_validation()` 對每條序列呼叫 `_insert_new()`，可以清楚看到「增量」與「NULL 化」兩個設計：
 
 ```python
-        existing = set(
-            db.scalars(
-                select(TelemetryEffective.time).where(
-                    TelemetryEffective.meter_id == meter_id,
-                    TelemetryEffective.metric_type == metric_type,
-                )
+    frozen = frozen_months(db)
+    existing = set(
+        db.scalars(
+            select(TelemetryEffective.time).where(
+                TelemetryEffective.meter_id == meter_id,
+                TelemetryEffective.metric_type == metric_type,
             )
         )
-        for p, code in zip(points, codes):
-            if p.time in existing:
-                continue
-            bad = code != 0
-            db.add(
-                TelemetryEffective(
-                    time=p.time,
-                    meter_id=meter_id,
-                    metric_type=metric_type,
-                    value=None if bad else p.value,
-                    vee_status=(VeeStatus.FAILED_UNRESOLVED if bad else VeeStatus.RAW_VALID).value,
-                    quality_code=int(code),
-                    version=1,
-                    updated_at=now,
-                )
-            )
+    )
+    now = utcnow()
+    rows = [
+        dict(
+            time=p.time,
+            meter_id=meter_id,
+            metric_type=metric_type,
+            value=None if code else p.value,
+            vee_status=(VeeStatus.FAILED_UNRESOLVED if code else VeeStatus.RAW_VALID).value,
+            quality_code=int(code),
+            version=1,
+            updated_at=now,
+        )
+        for p, code in zip(points, codes)
+        if p.time not in existing and not frozen.covers(p.time)
+    ]
+    if rows:
+        db.execute(insert(TelemetryEffective), rows)
+    return len(rows), sum(1 for r in rows if r["quality_code"])
 ```
 
-> [!WARNING]
-> **增量驗證的代價**：因為已存在的區間會被跳過，修改 `config.py` 的規則門檻後，新規則**不會**套用到既有資料，必須先重置（`POST /api/admin/reset` 或 `python seed_data.py`）。README 的「POC 的已知簡化」也列出了這點。正式系統通常會記錄「規則版本」，並提供針對指定期間重新驗證的機制。
+`frozen` 是已送審或已月結的月份，這些月份不會新增區間（見 [07 · 月結鎖定](07-Reports-Closing-and-Billing)）。
+
+> [!IMPORTANT]
+> **已存在的區間什麼時候會重新判斷？** 「執行驗證」只處理新區間。另外有兩個時機會重新判斷既有區間：
+> - **匯入資料**：`validate_imported_series()` 重新評估檔案涵蓋的序列，用來處理補傳（見 [06](06-Import-and-Backfill)）。
+> - **修改電錶規則**：`revalidate()` 用新的門檻重新判斷該電錶（見 [08 · 各電錶的規則](08-Platform-and-Operations)）。
+>
+> 兩者都不會覆蓋人工決定，也不會改變已月結的月份。如果直接修改 `config.py` 的預設值，既有資料不會自動重新判斷。
 
 ---
 
@@ -115,54 +124,66 @@ stateDiagram-v2
     RAW_VALID --> ESTIMATED : 人工 ESTIMATE_LINEAR / LIKE_DAY
     EDITED --> RAW_VALID : ACCEPT_RAW
     EDITED --> ESTIMATED : 人工 ESTIMATE_LINEAR / LIKE_DAY
+    ESTIMATED --> RAW_VALID : 補傳或規則變更後，讀值通過驗證
+    FAILED_UNRESOLVED --> RAW_VALID : 補傳或規則變更後，讀值通過驗證
+    RAW_VALID --> FAILED_UNRESOLVED : 規則變更後，讀值變成可疑
+    ESTIMATED --> FAILED_UNRESOLVED : 補傳改變斷線範圍，需重新分攤
 ```
 
+圖中的 `ESTIMATE_LINEAR / LIKE_DAY` 也包含 kWh 斷線專用的 `ESTIMATE_ALLOCATE`。採用補傳資料（「補傳比對」）時，不論原本是什麼狀態，都會變成 `RAW_VALID`。
+
 > [!NOTE]
-> **沒有任何一條路徑能回到 `FAILED_UNRESOLVED`。** 一旦處理過，就只能「改成別的處理方式」，不能「撤銷成未處理」。這讓 KPI 的「待處理異常」只會減少（除非有新資料進來），但也代表 POC 沒有 Undo 功能；要回到某個舊值，必須再做一次編輯，而那次編輯同樣會留下稽核紀錄。
+> **人員無法把區間「撤銷成未處理」。** 只有系統會在兩種情況下重新開放：規則變更讓原本正常的讀值變成可疑，或補傳資料改變了斷線範圍，原本分攤的值不再正確。人工決定過的區間都不會被重新開放。系統沒有 Undo 功能；要回到某個舊值，必須再做一次編輯，而那次編輯同樣會留下稽核紀錄。
 
 ---
 
 ## 4. 後端模組架構
 
+VEE 引擎集中在 `backend/app/vee/`，其他功能各自一個模組，都透過引擎讀寫資料：
+
 ```mermaid
 flowchart TD
-    MAIN["main.py<br/>FastAPI app + lifespan"] --> API["api.py<br/>REST router /api"]
-    API --> VAL["vee/validation.py"]
+    MAIN["main.py<br/>FastAPI app + lifespan"] --> API["api.py<br/>覆核用的 REST 端點"]
+    MAIN --> FEAT["healthcheck/ · conflicts.py · balance.py<br/>reports/ · billing/ · settings.py · setup.py"]
+    MAIN --> AUTH["auth/<br/>登入與角色"]
+    MAIN --> AUTO["automation/<br/>監看資料夾、寄信"]
+    AUTO --> IMP["healthcheck/importer.py"]
+    FEAT --> IMP
+    IMP --> VAL["vee/validation.py"]
+    API --> VAL
     API --> EST["vee/estimation.py"]
     API --> EDT["vee/editing.py"]
     API --> REP["vee/reporting.py"]
     EDT --> EST
-    VAL --> SER["vee/series.py"]
-    EST --> SER
-    EDT --> SER
+    EST --> ALLOC["vee/allocation.py"]
+    EDT --> ALLOC
     EST --> LED["vee/ledger.py"]
     EDT --> LED
-    SER --> MOD["models.py"]
-    LED --> MOD
-    REP --> MOD
-    VAL --> CFG["config.py"]
-    EST --> CFG
-    VAL --> QLT["quality.py"]
-    EST --> QLT
-    EDT --> QLT
-    REP --> QLT
-    API --> SCH["schemas.py"]
+    VAL --> LED
+    LED --> FRZ["vee/freeze.py<br/>月結鎖定"]
+    VAL --> RUL["vee/rules.py<br/>各電錶門檻"]
+    EST --> RUL
+    EST --> DAY["vee/day_types.py<br/>假日行事曆"]
+    VAL --> SER["vee/series.py"]
+    EST --> SER
 ```
 
 - `editing.py` 會重用 `estimation.py` 的 `linear_values()`、`like_day_value()`、`estimate_quality()`，所以**人工套用推估與自動推估的計算結果完全一致**。
 - `series.py` 是共用的「資料讀取 + 網格化」層；`ledger.py` 是共用的「寫入」層。
-- 首次啟動時，`main.py` 的 `lifespan()` 會自動產生資料並驗證，讓前端一打開就有東西可以看：
+- 除了 `/api/health` 與登入相關端點，每個端點都需要登入；會寫入資料的端點另外檢查角色（見 [08](08-Platform-and-Operations)）。
+- 每次啟動時，`main.py` 的 `lifespan()` 會先升級資料庫結構；首次啟動還會建立管理員帳號、產生模擬資料並驗證，讓前端一打開就有東西可以看：
 
 ```mermaid
 sequenceDiagram
     participant U as uvicorn
     participant M as main.lifespan()
-    participant DB as SQLite
+    participant DB as 資料庫
     participant S as seed_data.seed()
     participant V as run_validation()
 
     U->>M: 啟動
-    M->>DB: Base.metadata.create_all()（含不可變 trigger）
+    M->>DB: migrate()：升級到目前的結構（含不可變 trigger）
+    M->>DB: bootstrap_admin()：沒有帳號時建立 admin
     M->>DB: SELECT meters LIMIT 1
     alt 資料庫是空的
         M->>S: seed(db)
@@ -170,6 +191,7 @@ sequenceDiagram
         M->>V: run_validation(db)
         V->>DB: INSERT telemetry_effective（4,032 列）
     end
+    M->>M: Watcher().start()：開始監看匯入資料夾
     M-->>U: yield，開始接受請求
 ```
 
@@ -178,6 +200,8 @@ sequenceDiagram
 ## 5. 資料庫 Schema
 
 ### 5.1 ER 圖
+
+下圖是 VEE 核心的四張表，其他資料表列在 5.3。
 
 ```mermaid
 erDiagram
@@ -191,7 +215,7 @@ erDiagram
         string meter_id PK "例 MTR-MAIN-01"
         string name
         string site "預設 HQ"
-        float max_rated_kw "額定容量，超限檢查依據"
+        float max_rated_kw "額定容量；NULL = 未知，略過超限檢查"
         bool is_main_meter
         string parent_meter_id FK "自我參照：所屬總表"
         float ct_ratio "比流器倍率，例 800/5"
@@ -199,7 +223,7 @@ erDiagram
     }
 
     telemetry_raw {
-        datetime time PK "UTC，區間起點"
+        datetime time PK "UTC，區間終點"
         string meter_id PK,FK
         string metric_type PK "kWh_import 或 kW_demand"
         datetime ingested_at PK "重送 = 新的一列"
@@ -223,14 +247,14 @@ erDiagram
         string metric_type
         datetime target_time "被修改的區間"
         int version "修改後的版本號"
-        string action_type "ESTIMATE_AUTO / MANUAL_EDIT / MANUAL_ACCEPT"
+        string action_type "ESTIMATE_AUTO / MANUAL_EDIT / MANUAL_ACCEPT / BACKFILL / REVALIDATE"
         float old_value
         float new_value
         string old_status
         string new_status
         string reason_code
         text comment "至少 3 字"
-        string actor_id "人員或 system:vee-engine"
+        string actor_id "登入帳號或 system:vee-engine"
         string batch_id "同一次操作共用"
         datetime created_at
     }
@@ -240,9 +264,9 @@ erDiagram
 
 | 表 | 性質 | 粒度（Grain） | 誰會寫入 | 關鍵設計 |
 |---|---|---|---|---|
-| `meters` | 主檔 | 一顆電錶一列 | `seed()` | `max_rated_kw` 供驗證；`parent_meter_id` + `is_main_meter` 描述總分表階層（目前尚未用於驗證，見 [05 · Sum Check](05-UI-Design-and-Next-Steps)） |
-| `telemetry_raw` | **唯寫不可變** | 每次「收到」一列 | `seed()`（正式系統為收集端） | 主鍵含 `ingested_at`，重送不覆蓋；kWh 存原始暫存器讀值 |
-| `telemetry_effective` | Golden Record，**唯一可變的表** | 每個 (電錶, 指標, 15 分鐘) 恰好一列 | `run_validation()` 建立；之後只有 `apply_change()` 能修改 | 包含沒收到資料的區間；kWh 存**區間電量**；`version` 遞增 |
+| `meters` | 主檔 | 一顆電錶一列 | `seed()`、匯入、「設定電錶」 | `max_rated_kw` 供驗證；`parent_meter_id` + `is_main_meter` 描述總分表階層，用於[總分錶平衡](07-Reports-Closing-and-Billing)、月報合計與電費試算 |
+| `telemetry_raw` | **唯寫不可變** | 每次「收到」一列 | `seed()`、`import_readings()` | 主鍵含 `ingested_at`，重送不覆蓋；kWh 存原始暫存器讀值 |
+| `telemetry_effective` | Golden Record，**遙測資料中唯一可變的表** | 每個 (電錶, 指標, 15 分鐘) 恰好一列 | 驗證與匯入時由 `_insert_new()` 建立；之後只有 `apply_change()` 能修改 | 包含沒收到資料的區間；kWh 存**區間電量**；`version` 遞增 |
 | `telemetry_audit_log` | **唯寫不可變** | 每「點」每「次變更」一列 | 只有 `apply_change()` | `batch_id` 把一次操作的多個點串起來 |
 
 **主鍵為什麼以 `time` 開頭？** 在 SQLAlchemy 模型中，`time` 是複合主鍵的第一個欄位，方便日後轉成以 `time` 分割的 TimescaleDB hypertable。`schema_postgres.sql` 示範了對應的 DDL：
@@ -269,6 +293,24 @@ SELECT add_compression_policy('telemetry_raw', INTERVAL '30 days');
 >     WHERE vee_status IN ('FAILED_UNRESOLVED', 'ESTIMATED');
 > ```
 
+> [!NOTE]
+> `schema_postgres.sql` 是 TimescaleDB 版本的**設計參考**，只涵蓋核心與帳號相關的表，不會被程式執行，也沒有跟上所有後來新增的表與列舉值。實際使用 PostgreSQL 時，結構由 `migrations/` 的升級檔建立（見 [08](08-Platform-and-Operations)），目前不使用 hypertable。
+
+### 5.3 其他資料表
+
+| 表 | 用途 | 詳見 |
+|---|---|---|
+| `healthcheck_runs`、`healthcheck_sources` | 體檢結果，以及壓縮保存的上傳檔案 | [06](06-Import-and-Backfill) |
+| `data_imports` | 每次匯入一列；沒有任何紀錄代表目前是模擬資料 | [06](06-Import-and-Backfill) |
+| `backfill_conflicts` | 補傳資料與現有值不一致的區間，以及最後的決定 | [06](06-Import-and-Backfill) |
+| `automation_settings`、`auto_import_files`、`alerts` | 自動匯入的設定、處理過的檔案與通知 | [06](06-Import-and-Backfill) |
+| `month_closings` | 月結的每一次送審、核准與解鎖，含當時的月報 | [07](07-Reports-Closing-and-Billing) |
+| `balance_notes` | 人員對總分錶不平衡的說明或新基準 | [07](07-Reports-Closing-and-Billing) |
+| `billing_contracts` | 各總錶的台電契約 | [07](07-Reports-Closing-and-Billing) |
+| `meter_rules`、`calendar_days` | 各電錶的門檻、假日行事曆 | [08](08-Platform-and-Operations) |
+| `users`、`auth_sessions`、`security_log` | 帳號、登入狀態、唯寫不可變的安全紀錄 | [08](08-Platform-and-Operations) |
+| `setup_skips` | 首次設定引導中略過的步驟 | [08](08-Platform-and-Operations) |
+
 ---
 
 ## 6. 為什麼需要「原始資料不可變」與 Golden Record 分層？
@@ -287,17 +329,17 @@ SELECT add_compression_policy('telemetry_raw', INTERVAL '30 days');
 
 ### 6.2 不可變的好處
 
-1. **可重現性**：規則改了、Bug 修了，隨時可以從原始資料重新跑一次 VEE，得到可比較的結果。
+1. **可重現性**：規則改了、補傳到了，隨時可以從原始資料重新判斷，得到可比較的結果。`revalidate()` 就是這樣運作的。
 2. **法律與稽核證據**：原始讀值是「電錶當時說了什麼」的唯一證據。一旦被改過，就無法證明報表數字的來源。
 3. **關注點分離**：「收資料」和「判斷資料」是兩件事。收集端只管忠實記錄，判斷交給 VEE。
 4. **支援延遲與重送**：重送只是多一列，`load_raw_latest()` 決定誰生效，不需要 UPDATE。
 
 ### 6.3 在資料庫層強制不可變
 
-只靠程式碼「約定不去改」是不夠的。本專案在 **SQLite** 用 trigger 強制擋下任何 UPDATE / DELETE（`models.py`）：
+只靠程式碼「約定不去改」是不夠的。`models.py` 為三張表（`telemetry_raw`、`telemetry_audit_log`、`security_log`）建立 trigger，擋下任何 UPDATE / DELETE。**SQLite** 版：
 
 ```python
-def _immutable_triggers(table: str) -> list[DDL]:
+def _sqlite_triggers(table: str) -> list[DDL]:
     return [
         DDL(
             f"CREATE TRIGGER IF NOT EXISTS trg_{table}_no_update BEFORE UPDATE ON {table} "
@@ -308,31 +350,23 @@ def _immutable_triggers(table: str) -> list[DDL]:
             f"BEGIN SELECT RAISE(ABORT, '{table} is append-only: DELETE not allowed'); END;"
         ),
     ]
-
-
-for _model in (TelemetryRaw, TelemetryAuditLog):
-    for _ddl in _immutable_triggers(_model.__tablename__):
-        event.listen(_model.__table__, "after_create", _ddl.execute_if(dialect="sqlite"))
 ```
 
-**PostgreSQL** 版則是 trigger + 權限雙重防護（`schema_postgres.sql`）：
+**PostgreSQL** 版另外擋下 `TRUNCATE`：
 
-```sql
-CREATE OR REPLACE FUNCTION forbid_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    RAISE EXCEPTION '% is append-only: % not allowed', TG_TABLE_NAME, TG_OP;
-END $$;
-CREATE TRIGGER trg_raw_immutable   BEFORE UPDATE OR DELETE ON telemetry_raw
-    FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
-CREATE TRIGGER trg_audit_immutable BEFORE UPDATE OR DELETE ON telemetry_audit_log
-    FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
-REVOKE UPDATE, DELETE ON telemetry_raw, telemetry_audit_log FROM ems_app;
+```python
+        DDL(
+            f"CREATE TRIGGER trg_{table}_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON {table} "
+            "FOR EACH STATEMENT EXECUTE FUNCTION forbid_mutation()"
+        ),
 ```
+
+如果改用權限較小的獨立資料庫帳號，可以再加上 `schema_postgres.sql` 示範的 `REVOKE UPDATE, DELETE`，形成雙重防護。目前的 Docker 部署沒有設定這一層。
 
 `tests/test_vee.py` 的 `test_08_raw_and_audit_are_immutable` 會實際嘗試 `DELETE` / `UPDATE` 這兩張表，並確認資料庫拋出錯誤。
 
 > [!WARNING]
-> **重置資料（`POST /api/admin/reset`）是用 `drop_all()` + `create_all()` 整張表重建**，不是 DELETE，所以不受 trigger 阻擋。這在 POC 很方便，但正式環境必須移除或嚴格控管這個端點。
+> **重置資料（`POST /api/admin/reset`）是用 `drop_all()` + `create_all()` 整張表重建**，不是 DELETE，所以不受 trigger 阻擋。因此這個端點只有管理員能用；目前是匯入的資料時，還必須帶 `force=true`；每次重置都會寫入不會被清除的 `security_log`。第一次匯入真實資料取代模擬資料時，也是用同樣的方式重建。
 
 ### 6.4 唯一寫入路徑：`ledger.apply_change()`
 
@@ -383,7 +417,7 @@ transaction. Nothing else in the code base updates telemetry_effective.
 ```
 
 > [!IMPORTANT]
-> **單一寫入路徑帶來的長期好處**：未來要加「關帳鎖定」「四眼原則審核」「變更通知」時，只要改 `apply_change()` 一個函式，所有推估與編輯就自動遵守。這是 [05 · Period Lock](05-UI-Design-and-Next-Steps) 能低成本實作的前提。
+> **單一寫入路徑帶來的長期好處**：後來加入的補傳、規則變更重新驗證、依總量分攤，都直接沿用 `apply_change()`，稽核行為自動一致。月結鎖定則更進一步：`vee/freeze.py` 掛在 SQLAlchemy 的 `before_flush` 事件上，任何對 `telemetry_effective` 的寫入（包含新增）碰到已鎖定的月份都會被拒絕，見 [07 · 月結鎖定](07-Reports-Closing-and-Billing)。
 
 ---
 
@@ -398,7 +432,24 @@ transaction. Nothing else in the code base updates telemetry_effective.
 | 讀取：異常佇列 | GET | `/api/exceptions` | `build_events()` |
 | 讀取：KPI | GET | `/api/kpi` | `compute_kpi()` |
 | 讀取：稽核 | GET | `/api/audit` | 查詢 `telemetry_audit_log` |
-| 規則與代碼 | GET | `/api/meta` | 回傳 `VeeStatus`、`REASON_CODES`、`Quality` 旗標、`config.py` 規則參數 |
+| 規則與代碼 | GET | `/api/meta` | 回傳 `VeeStatus`、`REASON_CODES`、`Quality` 旗標、`config.py` 預設規則參數 |
+
+其他功能的端點：
+
+| 功能 | 路徑 | 模組 |
+|---|---|---|
+| 資料體檢、欄位對應、匯入 | `/api/healthcheck/…` | `healthcheck/` |
+| 補傳比對 | `/api/conflicts` | `conflicts.py` |
+| 自動匯入與通知 | `/api/automation` | `automation/` |
+| 總分錶平衡 | `/api/balance` | `balance.py`、`vee/balance.py` |
+| 月報與匯出 | `/api/reports/…`、`/api/export/telemetry.csv` | `reports/` |
+| 月結 | `/api/closings` | `reports/closing.py` |
+| 台電契約 | `/api/contracts` | `billing/` |
+| 規則、行事曆 | `/api/rules`、`/api/calendar` | `settings.py` |
+| 設定引導、電錶主檔 | `/api/setup`、`/api/meters` | `setup.py` |
+| 登入、使用者、安全紀錄 | `/api/auth/…`、`/api/users`、`/api/security-log` | `auth/` |
+
+完整清單可在後端啟動後開啟 `/docs`。
 
 `/api/telemetry` 每一點同時回傳 `raw_value`、`raw_register`、`value`、`vee_status`、`flags`、`version`，讓前端可以把「原始」與「生效」疊在同一張圖上比較。
 
@@ -408,8 +459,8 @@ transaction. Nothing else in the code base updates telemetry_effective.
 
 1. **VEE = 驗證、推估、編輯**，核心價值是讓每個被修改的數字都可追溯。
 2. **驗證是純函式、增量、冪等**；失敗的區間 `value = NULL`，絕不讓可疑值混入 Golden Record。
-3. **四種狀態**：`RAW_VALID`、`ESTIMATED`、`EDITED`、`FAILED_UNRESOLVED`；處理過的點無法退回未處理。
-4. **三層分工**：raw（說了什麼）→ effective（相信什麼）→ audit（為什麼改變想法）。raw 與 audit 在資料庫層以 trigger 強制唯寫。
+3. **四種狀態**：`RAW_VALID`、`ESTIMATED`、`EDITED`、`FAILED_UNRESOLVED`；人員無法把處理過的點退回未處理。
+4. **三層分工**：raw（說了什麼）→ effective（相信什麼）→ audit（為什麼改變想法）。raw、audit 與 `security_log` 在資料庫層以 trigger 強制唯寫。
 5. **唯一寫入路徑 `apply_change()`**：版本遞增 + 稽核在同一個交易中完成，也是日後擴充治理功能的單一切入點。
 
 ### 🧠 自我檢測

@@ -16,13 +16,13 @@
 
 但現場的原始資料**從來不完美**：通訊斷線造成缺值、閘道器當機讓數值凍結、換表讓累積電度歸零、CT（比流器）倍率設錯讓數值暴增……。直接拿原始資料計算，報表就會出錯；但若「順手」改掉資料，又會失去稽核追溯性。
 
-**VEE（Validation · Estimation · Editing，驗證 · 推估 · 編輯）** 是電力業界處理這個問題的標準流程。本專案實作了一套完整、可稽核的 VEE 迴圈：
+**VEE（Validation · Estimation · Editing，驗證 · 推估 · 編輯）** 是電力業界處理這個問題的標準流程。本專案實作了一套完整、可稽核的 VEE 迴圈，並延伸到檔案匯入、月報、月結與部署：
 
 | 項目 | 內容 |
 |---|---|
-| 後端 | FastAPI + SQLAlchemy 2.0 + Pydantic 2 + SQLite（Schema 依 PostgreSQL / TimescaleDB 慣例設計） |
+| 後端 | FastAPI + SQLAlchemy 2.0 + Pydantic 2 + Alembic；開發用 SQLite，部署用 PostgreSQL |
 | 前端 | React 18 + TypeScript + Vite + Tailwind CSS v4 + ECharts 5 |
-| 資料規模 | 3 顆電錶 × 2 指標 × 7 天 × 96 區間 = **4,032** 個 15 分鐘區間 |
+| 模擬資料 | 3 顆電錶 × 2 指標 × 7 天 × 96 區間 = **4,032** 個 15 分鐘區間 |
 | 埋入異常 | 5 種情境 → 驗證後 **52** 個區間被標記，合併成 **7** 件異常事件 |
 | 核心資料表 | `meters`、`telemetry_raw`、`telemetry_effective`、`telemetry_audit_log` |
 
@@ -30,12 +30,13 @@
 
 ## 端到端資料流
 
-下圖是整個系統從 Mock 資料產生到前端畫面的完整路徑。實線是資料流，虛線是「僅供對照」的讀取。
+下圖是 VEE 核心從原始資料到前端畫面的完整路徑。實線是資料流，虛線是「僅供對照」的讀取。
 
 ```mermaid
 flowchart LR
     subgraph SRC["① 資料來源"]
-        SEED["seed_data.py · seed()<br/>3 電錶 × 2 指標 × 7 天<br/>埋入 5 種異常"]
+        SEED["seed_data.py · seed()<br/>模擬資料，埋入 5 種異常"]
+        IMP["healthcheck/importer.py<br/>手動或自動匯入的檔案"]
     end
 
     subgraph LAND["② 落地層（唯寫不可變）"]
@@ -59,11 +60,16 @@ flowchart LR
         REST["REST 端點<br/>telemetry · exceptions · kpi<br/>audit · edits · vee/estimate"]
     end
 
+    subgraph USE["⑦ 使用整理後的資料"]
+        REPORT["月報 · 月結 · 電費試算<br/>總分錶平衡 · CSV 匯出"]
+    end
+
     subgraph WEB["⑥ React + ECharts"]
         APP["App.tsx<br/>ExceptionQueue · TimeSeriesChart<br/>EditDialog · AuditDrawer"]
     end
 
     SEED -->|"append"| RAW
+    IMP -->|"append"| RAW
     RAW --> SER --> VAL
     VAL -->|"INSERT v1<br/>RAW_VALID / FAILED_UNRESOLVED"| EFF
     EFF -->|"讀取未解決區段"| EST
@@ -72,6 +78,7 @@ flowchart LR
     LED -->|"UPDATE，version + 1"| EFF
     LED -->|"每點 INSERT 一列"| AUD
     EFF --> REST
+    EFF --> REPORT
     AUD --> REST
     RAW -.->|"原始值對照"| REST
     REST <-->|"JSON"| APP
@@ -91,9 +98,12 @@ flowchart LR
 | [03 · 異常型態與偵測](03-Anomaly-Patterns-and-Detection) | 歸零、斷線尖峰、凍結值、超限值的成因與偵測、`quality_code` 位元遮罩 | `validation.py` 的 `evaluate()`、`quality.py`、`seed_data.py` |
 | [04 · 推估與稽核軌跡](04-Estimation-and-Audit-Trail) | 線性內插 vs 同類日平均、能量守恆陷阱、人工編輯流程、稽核在 ISO 50001 / 碳盤查的價值 | `estimation.py`、`editing.py`、`schemas.py` 的 `EditRequest` |
 | [05 · UI 設計與未來發展](05-UI-Design-and-Next-Steps) | 異常佇列、ECharts 多圖層與框選、稽核抽屜的 UX 設計；往商業級 EMS 演進的方向 | `frontend/src/components/*`、`reporting.py` |
+| [06 · 資料匯入與補傳](06-Import-and-Backfill) | 欄位對應、資料體檢、補傳資料與既有值的合併、自動匯入與通知 | `healthcheck/`、`conflicts.py`、`automation/` |
+| [07 · 平衡、月報、月結與電費](07-Reports-Closing-and-Billing) | 總分錶平衡、月報核對、第二人核准與鎖定、台電時間電價試算 | `vee/balance.py`、`reports/`、`vee/freeze.py`、`billing/` |
+| [08 · 平台管理與部署](08-Platform-and-Operations) | 角色與稽核身分、各電錶的規則、假日行事曆、資料庫升級、部署 | `auth/`、`settings.py`、`setup.py`、`migrate.py` |
 
 > [!TIP]
-> **建議閱讀順序**：01 → 02 建立概念與全貌；03 → 04 是演算法核心，最好搭配程式碼一起看；05 回到使用者介面，並思考 POC 與正式系統之間還差什麼。
+> **建議閱讀順序**：01 → 02 建立概念與全貌；03 → 04 是演算法核心，最好搭配程式碼一起看；05 回到使用者介面；06 → 08 說明資料如何進出系統，以及如何管理與部署。只想知道畫面怎麼操作，請看[使用手冊](https://geeksajen.github.io/EMS-VEE-POC/manual.html)。
 
 ---
 
@@ -103,11 +113,11 @@ flowchart LR
 
 | # | 原則 | 在程式碼中的落實 |
 |---|---|---|
-| 1 | **原始資料不可變** | `telemetry_raw` 有 `BEFORE UPDATE / DELETE` trigger（`models.py` 的 `_immutable_triggers()`），重送資料以新的 `ingested_at` 追加 |
+| 1 | **原始資料不可變** | `telemetry_raw` 有 `BEFORE UPDATE / DELETE` trigger（`models.py` 的 `append_only_ddl()`），重送資料以新的 `ingested_at` 追加 |
 | 2 | **Golden Record 是完整網格** | `telemetry_effective` 每個 (電錶, 指標, 15 分鐘) 恰好一列，**連沒收到資料的區間也有一列** |
-| 3 | **可疑值絕不冒充可用資料** | 驗證失敗的區間 `vee_status = FAILED_UNRESOLVED` 且 `value = NULL`（`run_validation()`） |
-| 4 | **唯一寫入路徑** | 所有對生效表的變更都經過 `ledger.apply_change()`：`version + 1`，並寫一列稽核 |
-| 5 | **每次變更都要有理由** | `reason_code` + `comment`（至少 3 字）必填，由 `schemas.EditRequest` 強制檢查 |
+| 3 | **可疑值絕不冒充可用資料** | 驗證失敗的區間 `vee_status = FAILED_UNRESOLVED` 且 `value = NULL`（`_insert_new()`） |
+| 4 | **唯一寫入路徑** | 所有對生效表的修改都經過 `ledger.apply_change()`：`version + 1`，並寫一列稽核；已月結的月份由 `freeze.py` 擋下 |
+| 5 | **每次變更都要有理由** | `reason_code` + `comment`（至少 3 字）必填，由 `schemas.EditRequest` 強制檢查；操作人由登入身分決定 |
 
 ---
 
@@ -120,7 +130,7 @@ flowchart LR
 | `seed()` | 寫入 4,015 筆原始資料（4,035 筆應有 − 20 筆斷線缺值） |
 | `run_validation()` | `{'series': 6, 'inserted': 4032, 'flagged': 52}` |
 | 驗證後 KPI | 資料完整率 **98.71%**、原始到達率 99.50%、待處理異常 **7 件 / 52 個區間** |
-| `run_auto_estimation()` | `{'runs': 7, 'linear_points': 10, 'like_day_points': 42, 'skipped_points': 0}` |
+| `run_auto_estimation()` | `{'runs': 7, 'allocated_points': 12, 'linear_points': 7, 'like_day_points': 33, 'skipped_points': 0}` |
 | 推估後 KPI | 資料完整率 **100%**、推估資料佔比 **1.29%**、原始到達率仍為 99.50% |
 
 > [!NOTE]
@@ -133,16 +143,26 @@ flowchart LR
 | 檔案 | 角色 | 相關章節 |
 |---|---|---|
 | `backend/seed_data.py` | Mock 資料產生器：負載曲線 + 埋入異常 | [03](03-Anomaly-Patterns-and-Detection) |
-| `backend/app/config.py` | 所有 VEE 規則參數（門檻、推估上限） | [01](01-EMS-Data-Cleaning-Basics)、[03](03-Anomaly-Patterns-and-Detection) |
-| `backend/app/models.py` | 四張資料表 + 不可變 trigger + `UTCDateTime` | [02](02-VEE-Workflow-and-Architecture) |
+| `backend/app/config.py` | VEE 規則參數的預設值（門檻、推估上限）與環境變數 | [01](01-EMS-Data-Cleaning-Basics)、[03](03-Anomaly-Patterns-and-Detection) |
+| `backend/app/models.py` | 所有資料表 + 不可變 trigger + `UTCDateTime` | [02](02-VEE-Workflow-and-Architecture) |
 | `backend/app/quality.py` | `Quality` 位元遮罩、`VeeStatus`、reason codes | [03](03-Anomaly-Patterns-and-Detection) |
 | `backend/app/vee/series.py` | 時間網格、kWh 累積值 → 區間電量 | [01](01-EMS-Data-Cleaning-Basics) |
 | `backend/app/vee/validation.py` | **V**：缺值 / 負差分 / 尖峰 / 凍結 / 超額定 | [03](03-Anomaly-Patterns-and-Detection) |
 | `backend/app/vee/estimation.py` | **E**：線性內插、同類日平均 | [04](04-Estimation-and-Audit-Trail) |
-| `backend/app/vee/editing.py` | **E**：核准原始值、套用推估、手動覆寫 / 係數 | [04](04-Estimation-and-Audit-Trail) |
+| `backend/app/vee/allocation.py` | **E**：斷線期間依電錶總量分攤 | [04](04-Estimation-and-Audit-Trail) |
+| `backend/app/vee/editing.py` | **E**：核准原始值、套用推估、依總量分攤、手動覆寫 / 係數 | [04](04-Estimation-and-Audit-Trail) |
 | `backend/app/vee/ledger.py` | 生效表唯一寫入路徑 | [02](02-VEE-Workflow-and-Architecture)、[04](04-Estimation-and-Audit-Trail) |
 | `backend/app/vee/reporting.py` | KPI、異常事件合併 | [05](05-UI-Design-and-Next-Steps) |
-| `backend/schema_postgres.sql` | 同一套 Schema 的 PostgreSQL / TimescaleDB 版本 | [02](02-VEE-Workflow-and-Architecture)、[05](05-UI-Design-and-Next-Steps) |
+| `backend/app/vee/balance.py` | 總分錶平衡 | [07](07-Reports-Closing-and-Billing) |
+| `backend/app/vee/freeze.py` | 月結鎖定的防線 | [07](07-Reports-Closing-and-Billing) |
+| `backend/app/vee/rules.py`、`day_types.py` | 各電錶的門檻、上班日與放假日 | [08](08-Platform-and-Operations) |
+| `backend/app/healthcheck/` | 欄位對應、解析、體檢、匯入 | [06](06-Import-and-Backfill) |
+| `backend/app/conflicts.py` | 補傳比對 | [06](06-Import-and-Backfill) |
+| `backend/app/automation/` | 監看匯入資料夾、通知與寄信 | [06](06-Import-and-Backfill) |
+| `backend/app/reports/`、`billing/` | 月報、月結、Excel、電費試算 | [07](07-Reports-Closing-and-Billing) |
+| `backend/app/auth/`、`settings.py`、`setup.py` | 登入與角色、設定、首次設定引導 | [08](08-Platform-and-Operations) |
+| `backend/app/migrate.py`、`backend/migrations/` | 資料庫結構升級 | [08](08-Platform-and-Operations) |
+| `backend/schema_postgres.sql` | 核心資料表的 TimescaleDB 設計參考（不會被執行） | [02](02-VEE-Workflow-and-Architecture)、[05](05-UI-Design-and-Next-Steps) |
 | `frontend/src/components/*` | KpiBar、ExceptionQueue、TimeSeriesChart、EditToolbar、EditDialog、AuditDrawer | [05](05-UI-Design-and-Next-Steps) |
 
 ---
@@ -160,23 +180,20 @@ flowchart LR
 | **CT（比流器）倍率** | 二次側電流換算一次側的倍數，例如 800/5 = 160；設錯會讓所有讀值等比例偏差 |
 | **同類日（Like Day）** | 與目標日同為平日或同為假日的參考日 |
 | **Backfill（延遲補傳）** | 斷線恢復後，閘道器把暫存的歷史資料補送上來 |
-| **Period Lock（關帳鎖定）** | 某期間資料定稿後禁止再修改，以確保已出帳 / 已申報的數字不變 |
+| **Period Lock（關帳鎖定）** | 某期間資料定稿後禁止再修改，以確保已出帳 / 已申報的數字不變；本專案稱為「月結鎖定」 |
+| **總分錶平衡（Sum Check）** | 比較總錶與分錶加總，找出單一電錶看不出的錯誤 |
 
 ---
 
 ## 如何發布到 GitHub Wiki
 
-GitHub Wiki 本身是一個獨立的 Git repository（`<repo>.wiki.git`）。第一次使用前，需先在 repo 的 **Settings → General → Features** 勾選 **Wikis**，並在 **Wiki** 分頁建立任一頁面以初始化。
+修改 `wiki/` 並推上 `main` 後，GitHub Actions（[wiki.yml](https://github.com/geeksajen/EMS-VEE-POC/blob/main/.github/workflows/wiki.yml)）會自動發布，也可以在 repo 的 **Actions** 分頁手動執行 **Publish wiki to GitHub Wiki**。
 
-本資料夾的頁面之間使用**相對 `.md` 連結**，在 VS Code 預覽與 GitHub repo 瀏覽時都能直接跳轉。但 **GitHub Wiki 會把 `.md` 結尾的連結導向原始 Markdown 檔（raw.githubusercontent.com），而不是渲染後的頁面**（2026-12-19 實測），所以同步到 Wiki 時，必須把 Wiki 那份的內部連結改成不帶副檔名：
+- **只修改 `wiki/`。** 直接在 GitHub Wiki 上修改同名頁面，下次發布時會被覆蓋。
+- **刪除或改名的頁面**不會自動從 GitHub Wiki 移除，要在 Wiki 上手動刪除。
+- GitHub Wiki 是獨立的 Git repository（`<repo>.wiki.git`）。換到新的 repo 時，要先在 **Settings → General → Features** 勾選 **Wikis**，並在 **Wiki** 分頁建立任一頁面。
 
-```bash
-git clone git@github.com:geeksajen/EMS-VEE-POC.wiki.git
-cp wiki/*.md EMS-VEE-POC.wiki/
-cd EMS-VEE-POC.wiki
-sed -i -E 's/\]\(((Home|0[1-5]-[A-Za-z-]+))\.md(#[^)]*)?\)/](\1\3)/g' *.md   # 內部連結去掉 .md
-git add . && git commit -m "Sync wiki from main repo" && git push
-```
+本資料夾的頁面之間使用**相對 `.md` 連結**，在 VS Code 預覽與 GitHub repo 瀏覽時都能直接跳轉。但 **GitHub Wiki 會把 `.md` 結尾的連結導向原始 Markdown 檔（raw.githubusercontent.com），而不是渲染後的頁面**（2026-12-19 實測），所以發布流程會把 Wiki 那份的內部連結改成不帶副檔名。
 
 原始碼連結使用指向 `main` 分支的完整 GitHub URL，不受上述轉換影響，在 Wiki 中也能直接開啟。
 

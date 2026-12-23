@@ -23,7 +23,7 @@ flowchart LR
     H -.- E3["斷線 → 缺值<br/>恢復後補傳、重送"]
 ```
 
-本專案沒有真的接電錶，而是由 `seed_data.py` 產生「乾淨的真實負載」後，再刻意把上面這些錯誤**注入**到資料中（詳見 [03 · 異常型態與偵測](03-Anomaly-Patterns-and-Detection)）。
+本專案不直接連線電錶。資料有兩個來源：首次啟動時由 `seed_data.py` 產生的模擬資料，以及從既有 EMS 匯出的 CSV 或 Excel 檔（見 [06 · 資料匯入與補傳](06-Import-and-Backfill)）。01 到 05 章都以模擬資料為例：先產生「乾淨的真實負載」，再刻意把上面這些錯誤**注入**到資料中（詳見 [03 · 異常型態與偵測](03-Anomaly-Patterns-and-Detection)）。
 
 本專案處理兩種指標，定義在 `quality.py`：
 
@@ -102,16 +102,23 @@ class TelemetryEffective(Base):
 
 ### 3.2 kWh 正規化：從暫存器到區間電量
 
-本專案的 ETL 正規化發生在 `series.py` 的 `derive_raw_series()`。它把原始資料攤到 15 分鐘網格上，並把 kWh 暫存器轉成區間電量：
+本專案的 ETL 正規化發生在 `series.py`。`derive_raw_series()` 從資料庫讀出一條序列、決定網格的起點，再交給純函式 `derive_points()` 攤到 15 分鐘網格上，並把 kWh 暫存器轉成區間電量：
 
 ```python
-    is_register = metric_type == MetricType.KWH_IMPORT.value
+# derive_raw_series()
     # For a cumulative register the first reading is only the baseline.
-    start = times[0] + INTERVAL if is_register else times[0]
-    grid = build_grid(start, end)
+    start = times[0] + INTERVAL if metric_type == MetricType.KWH_IMPORT.value else times[0]
+    return derive_points(raw, metric_type, start, end)
 
+
+# derive_points()
+    is_register = metric_type == MetricType.KWH_IMPORT.value
+    grid = build_grid(start, end)
     points: list[RawPoint] = []
-    last_reg: float | None = raw.get(times[0]) if is_register else None
+    last_reg: float | None = None
+    if is_register:
+        before = [t for t, v in raw.items() if t < start and v is not None]
+        last_reg = raw[max(before)] if before else None
     gap = 0
     for t in grid:
         if t not in raw or raw[t] is None:
@@ -204,17 +211,24 @@ def build_grid(start: datetime, end: datetime) -> list[datetime]:
 | 區間起點（interval-beginning） | 10:00–10:15 | 許多 EMS / 資料平台 |
 | 區間終點（interval-ending） | 09:45–10:00 | 許多電錶、AMI 系統 |
 
-**本專案採用「區間起點」**：`seed_data.py` 中標記在 `times[k]` 的暫存器讀值已經包含第 k 個區間的用電（`reading at t_i includes interval i`），而資料的到達時間是區間結束之後：
+**本專案採用「區間終點」**。理由來自 kWh 的算法：10:00 的區間電量 = 10:00 讀數 − 09:45 讀數，描述的正是 09:45–10:00。`reports/monthly.py` 的說明寫得很清楚：
 
 ```python
-    def ingest(t: datetime) -> datetime:
-        return t + INTERVAL + timedelta(seconds=rng.randint(20, 240))
+"""Time convention: a reading stamped 00:15 describes 00:00-00:15, because interval
+energy is "this register reading minus the previous one". A month (or a day)
+therefore owns the stamps in (start, end]: the reading at 00:00 on the 1st closes
+the previous month."""
 ```
 
-也就是 `time = 10:00` 的資料約在 10:15 過後 20–240 秒抵達，`ingested_at` 會如實記錄這個延遲。
+所以「一天」或「一個月」擁有的時間戳記是 **(起點, 終點]**，不含起點、包含終點。月報、CSV 匯出（欄名就叫 `interval_end`）、電費試算、總分錶平衡與月結鎖定都遵守這個規則。這樣一個月的用電量才會剛好等於月初與月底兩次讀數的差，可以拿來核對。
 
 > [!WARNING]
 > **整合多種來源時，一定要先確認時間標記慣例。** 混用會造成整條曲線偏移 15 分鐘，更麻煩的是「每日加總」：在區間終點慣例下，`00:00` 那筆屬於**前一天**的最後一個區間。偏移一格，日報、月報、需量最大值全都會錯。
+>
+> 匯入的 kW 或每 15 分鐘用電量如果標示的是區間起點，可以在欄位對應把時間標示選成「開始」，系統會往後移 15 分鐘。累積讀數是「那一刻」的讀數，不需要移動。
+
+> [!NOTE]
+> `seed_data.py` 的模擬負載曲線以時間戳記當下的鐘點計算，並把資料設成 15 分鐘後才抵達（`ingest()`），只是為了讓 `ingested_at` 看起來像真的。計算用電量時，模擬資料和匯入的資料一樣以區間終點解讀。
 
 ### 4.3 為什麼用 UTC 儲存？
 
@@ -222,38 +236,47 @@ def build_grid(start: datetime, end: datetime) -> list[datetime]:
 
 ```python
 class UTCDateTime(TypeDecorator):
-    """Stores naive UTC (SQLite has no tz type) and always returns aware UTC."""
+    """Always returns aware UTC. PostgreSQL stores TIMESTAMPTZ; SQLite has no tz
+    type and stores naive UTC."""
 
     impl = DateTime
     cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        return dialect.type_descriptor(DateTime(timezone=dialect.name == "postgresql"))
 
     def process_bind_param(self, value, dialect):
         if value is None:
             return None
         if value.tzinfo is None:
-            return value
-        return value.astimezone(timezone.utc).replace(tzinfo=None)
+            value = value.replace(tzinfo=timezone.utc)
+        value = value.astimezone(timezone.utc)
+        return value if dialect.name == "postgresql" else value.replace(tzinfo=None)
 
     def process_result_value(self, value, dialect):
         if value is None:
             return None
-        return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
 ```
+
+PostgreSQL 使用 `TIMESTAMPTZ` 並寫入帶時區的 UTC；SQLite 沒有時區型別，存的是不帶時區的 UTC。兩者讀出來都是帶時區的 UTC。
 
 | 用途 | 使用的時間 | 程式碼 |
 |---|---|---|
 | 儲存、排序、主鍵、跨站點比較 | **UTC** | 所有 `UTCDateTime` 欄位 |
 | 負載曲線（上班時段） | 當地時間 | `seed_data.py` 的 `local(i)` |
-| 平日 / 假日判斷（同類日推估） | 當地時間 | `series.py` 的 `is_weekend()` |
+| 平日 / 假日判斷（同類日推估） | 當地時間 | `day_types.py` 的 `is_day_off()`（週末加上假日行事曆） |
 | 「某一天」的範圍 | 當地時間 | `series.py` 的 `local_date()`、`seed_data.py` 的 `default_window()` |
 
 ```python
+# series.py
 def local_date(t: datetime):
     return (t + SITE_UTC_OFFSET).date()
 
-
-def is_weekend(t: datetime) -> bool:
-    return (t + SITE_UTC_OFFSET).weekday() >= 5
+# day_types.py
+    def is_day_off(self, t: datetime) -> bool:
+        local = (t + SITE_UTC_OFFSET).date()
+        return self._exceptions.get(local, local.weekday() >= 5)
 ```
 
 UTC 的好處：沒有日光節約時間造成的「重複一小時」或「消失一小時」、多站點資料可以直接比較、主鍵不會因時區而衝突。
@@ -288,8 +311,10 @@ def load_raw_latest(db: Session, meter_id: str, metric_type: str) -> dict[dateti
     return out
 ```
 
-> [!NOTE]
-> **POC 的簡化**：Mock 資料的時間戳記都剛好落在網格上。真實電錶常回報 `13:14:58` 這種時間，需要先「吸附」（snap）到最近的網格點並檢查容許誤差。另外，延遲補傳的資料目前不會觸發重新驗證，這是 [05 · 未來發展](05-UI-Design-and-Next-Steps) 的第一個改造方向。
+真實檔案的時間戳記不一定落在網格上，延遲補傳的資料也會影響已經處理過的區間。這兩件事在匯入時處理：
+
+- **對齊格點**：`healthcheck/parser.py` 的 `snap()` 把時間吸附到最近的 15 分鐘格點，偏移在 2 分鐘以內（`SNAP_TOLERANCE`）才接受，並列為警告；超過就拒收該列。
+- **延遲補傳**：匯入時會重新驗證已存在的區間，補上缺值，但不覆蓋人工決定。詳見 [06 · 補傳與衝突](06-Import-and-Backfill)。
 
 ---
 
@@ -305,18 +330,17 @@ def load_raw_latest(db: Session, meter_id: str, metric_type: str) -> dict[dateti
 KWH_RANGE_TOLERANCE = 1.05          # interval kWh may not exceed rated_kW * 0.25h * tol
 ```
 
-`validation.py` 的 `evaluate()` 據此判斷 `OUT_OF_RANGE`：
+`vee/rules.py` 的 `Rules.kwh_limit` 算出上限，`validation.py` 的 `evaluate()` 據此判斷 `OUT_OF_RANGE`：
 
 ```python
-    kwh_limit = rated_kw * 0.25 * KWH_RANGE_TOLERANCE
-    ...
+    # rules.py: kwh_limit = self.rated_kw * 0.25 * self.kwh_range_tolerance
         if is_kwh:
             if p.value < -EPS:
                 codes[i] |= Quality.NEGATIVE_DELTA
-            elif p.value > kwh_limit:
+            elif p.value > rules.kwh_limit:
                 codes[i] |= Quality.OUT_OF_RANGE
         else:
-            if p.value > rated_kw or p.value < -EPS:
+            if p.value > rules.rated_kw or p.value < -EPS:
                 codes[i] |= Quality.OUT_OF_RANGE
 ```
 
@@ -328,10 +352,12 @@ KWH_RANGE_TOLERANCE = 1.05          # interval kWh may not exceed rated_kW * 0.2
 | `MTR-HVAC-02` 空調 | 250 | 250 kW | 65.625 kWh |
 | `MTR-LIGHT-03` 照明插座 | 120 | 120 kW | 31.5 kWh |
 
+沒有填額定功率的電錶（`max_rated_kw` 為 NULL）會略過這項檢查。1.05 是預設值，可以在「設定」為每顆電錶調整。
+
 為什麼 kWh 要多乘 1.05？電錶本身有精度等級（例如 0.5 級、1 級），設備也可能短暫小幅超載，留一點容許空間可以避免大量誤判。
 
 > [!TIP]
-> **物理邊界不只額定容量。** 正式系統常見的物理驗證還包括：kW 與 kWh 的一致性（`kWh ≈ 平均 kW × 0.25`）、電壓 / 功率因數的合理範圍、總表 = 分表加總 + 損耗（Sum Check）。本專案只實作了額定容量檢查，其他方向見 [05 · 未來發展](05-UI-Design-and-Next-Steps)。
+> **物理邊界不只額定容量。** 正式系統常見的物理驗證還包括：kW 與 kWh 的一致性（`kWh ≈ 平均 kW × 0.25`）、電壓 / 功率因數的合理範圍、總表 = 分表加總 + 損耗（Sum Check）。本專案實作了額定容量檢查，以及以天為單位的[總分錶平衡](07-Reports-Closing-and-Billing)；其他方向見 [05 · 未來發展](05-UI-Design-and-Next-Steps)。
 
 ---
 
@@ -340,7 +366,7 @@ KWH_RANGE_TOLERANCE = 1.05          # interval kWh may not exceed rated_kW * 0.2
 1. **EMS 資料清洗的依據是物理與時間**，不是業務規則。缺值本身就是事件，所以生效表 `telemetry_effective` 是「每 15 分鐘恰好一列」的完整網格。
 2. **kWh 是累積量**：要差分才能得到區間電量；斷線後第一筆差分會吸收整段電量（`SPIKE`），換表會產生巨大負值（`NEGATIVE_DELTA`）。
 3. **kW 是狀態量**：直接使用；常見問題是凍結、超額定與斷線恢復暴衝。
-4. **時間對齊是一切的前提**：本專案以 15 分鐘網格、區間起點標記、UTC 儲存；只有負載曲線、平日 / 假日與「某一天」才用當地時間（+08:00）。
+4. **時間對齊是一切的前提**：本專案以 15 分鐘網格、區間終點標記、UTC 儲存；只有負載曲線、平日 / 假日與「某一天」才用當地時間（+08:00）。
 5. **物理邊界驗證**：kW 不可超過 `max_rated_kw`，kWh 區間量不可超過 `max_rated_kw × 0.25 h × 1.05`。
 
 ### 🧠 自我檢測
@@ -360,7 +386,7 @@ kW 恢復後的第一筆通常是正常值（除非設備有脈衝暴衝，本�
 <details>
 <summary>Q3：要算「台灣時間 12/15 整天」的用電量，SQL 的 WHERE 條件應該怎麼寫？</summary>
 
-`time >= '2026-12-14 16:00:00+00' AND time < '2026-12-15 16:00:00+00'`。因為採用區間起點標記，最後一個區間是當地 23:45（UTC 15:45），用 `<` 排除 16:00Z 剛好不多不少。
+`time > '2026-12-14 16:00:00+00' AND time <= '2026-12-15 16:00:00+00'`。因為採用區間終點標記，第一個區間標在當地 00:15，最後一個區間標在隔天 00:00（UTC 16:00），所以不含起點、包含終點，剛好 96 筆。
 </details>
 
 ---

@@ -65,6 +65,7 @@ class Quality(IntFlag):
     MANUAL_OVERRIDE = 0x0400
     MANUAL_ACCEPT = 0x0800
     MANUAL_SCALED = 0x1000
+    EST_ALLOCATED = 0x2000    # share of the energy the register counted over an outage
 
 
 ANOMALY_MASK = 0x00FF
@@ -83,6 +84,7 @@ PROVENANCE_MASK = 0xFF00
 | `0x0400` | 1024 | `MANUAL_OVERRIDE` | 手動覆寫 | 處理方式 | `apply_edit()` |
 | `0x0800` | 2048 | `MANUAL_ACCEPT` | 人工核准原始值 | 處理方式 | `apply_edit()` |
 | `0x1000` | 4096 | `MANUAL_SCALED` | 係數調整 | 處理方式 | `apply_edit()` |
+| `0x2000` | 8192 | `EST_ALLOCATED` | 依電錶總量分攤 | 處理方式 | 推估 / 編輯 |
 
 規則很簡單：**低位元組（`0x00FF`）記錄「為什麼可疑」，高位元組（`0xFF00`）記錄「做了什麼處理」**。
 
@@ -103,13 +105,14 @@ def estimate_quality(old_code: int, method: Quality) -> int:
 
 | `quality_code` | 十六進位 | `decode()` 結果 | 筆數 | 來自 |
 |---|---|---|---|---|
-| 257 | `0x0101` | `MISSING`, `EST_LINEAR` | 4 | E：照明 kW / kWh 短暫斷線 |
+| 257 | `0x0101` | `MISSING`, `EST_LINEAR` | 2 | E：照明 kW 短暫斷線 |
 | 258 | `0x0102` | `NEGATIVE_DELTA`, `EST_LINEAR` | 1 | A：HVAC 換表 |
 | 272 | `0x0110` | `OUT_OF_RANGE`, `EST_LINEAR` | 4 | D：HVAC 超額定 |
-| 276 | `0x0114` | `SPIKE`, `OUT_OF_RANGE`, `EST_LINEAR` | 1 | E：照明 kWh 恢復首筆 |
-| 513 | `0x0201` | `MISSING`, `EST_LIKE_DAY` | 16 | B：總表 kW / kWh 斷線 |
+| 513 | `0x0201` | `MISSING`, `EST_LIKE_DAY` | 8 | B：總表 kW 斷線 |
 | 520 | `0x0208` | `FLATLINE`, `EST_LIKE_DAY` | 24 | C：照明 kW 凍結 |
-| 532 | `0x0214` | `SPIKE`, `OUT_OF_RANGE`, `EST_LIKE_DAY` | 2 | B：總表 kW / kWh 恢復首筆 |
+| 532 | `0x0214` | `SPIKE`, `OUT_OF_RANGE`, `EST_LIKE_DAY` | 1 | B：總表 kW 恢復首筆 |
+| 8193 | `0x2001` | `MISSING`, `EST_ALLOCATED` | 10 | B、E：總表與照明 kWh 斷線 |
+| 8212 | `0x2014` | `SPIKE`, `OUT_OF_RANGE`, `EST_ALLOCATED` | 2 | B、E：總表與照明 kWh 恢復首筆 |
 
 ### 2.3 位元遮罩 vs 單一狀態欄位
 
@@ -142,7 +145,7 @@ def decode(code: int) -> list[str]:
 ```
 
 > [!TIP]
-> 只有 `estimate_quality()` 與 `apply_edit()` 會組合 `quality_code`，而且都是「異常位元 OR 最新處理位元」。所以**高位元組只反映最近一次處理**；完整的處理歷史要看 `telemetry_audit_log`。
+> 推估、編輯與採用補傳資料時，`quality_code` 都是「異常位元 OR 最新處理位元」；補傳或規則變更後的重新驗證則只更新異常位元，保留處理位元。所以**高位元組只反映最近一次處理**；完整的處理歷史要看 `telemetry_audit_log`。
 
 ---
 
@@ -165,12 +168,12 @@ flowchart TD
         P5 -->|"是"| O2["OUT_OF_RANGE"]
     end
 
-    R1 --> R2["第 2 輪：FLATLINE<br/>連續 ≥ 8 筆完全相同<br/>kW：非零值 · kWh：差分為 0"]
+    R1 --> R2["第 2 輪：FLATLINE<br/>連續 ≥ 8 筆（預設）完全相同<br/>kW：非零值 · kWh：差分為 0"]
     R2 --> R3["第 3 輪：SPIKE<br/>斷線後第一筆（gap_before ≥ 1）<br/>kWh：一律標記<br/>kW：超過 2.5 × 前 8 筆乾淨值的中位數"]
     R3 --> OUT["list[int] quality_code"]
 ```
 
-使用的規則參數全部集中在 `config.py`：
+規則參數的預設值集中在 `config.py`，每顆電錶可以在「設定」覆寫（`meter_rules` 表），由 `vee/rules.py` 的 `load_rules()` 合併後傳給 `evaluate()`：
 
 ```python
 FLATLINE_MIN_INTERVALS = 8          # >= 2h of bit-identical non-zero values => frozen
@@ -217,7 +220,7 @@ KWH_RANGE_TOLERANCE = 1.05          # interval kWh may not exceed rated_kW * 0.2
 **實際數據**：暫存器從 **483,721.6** 掉到 **12.582**，差分為 **−483,709.04 kWh**。換表之後，`last_reg` 更新為新表的讀值，後續差分自然恢復正常，所以只有 1 筆被標記。
 
 > [!WARNING]
-> **「核准原始值」在這裡是錯的選擇。** `apply_edit()` 的 `ACCEPT_RAW` 不會檢查異常類型；若對這個點按下「核准原始值」，−483,709.04 kWh 會以 `RAW_VALID` 狀態寫入 Golden Record。正式系統應依異常類型限制可用的動作（例如 `NEGATIVE_DELTA` 禁止 `ACCEPT_RAW`）。
+> **「核准原始值」在這裡是錯的選擇。** `apply_edit()` 的 `ACCEPT_RAW` 不會檢查異常類型；若對這個點按下「核准原始值」，−483,709.04 kWh 會以 `RAW_VALID` 狀態寫入 Golden Record。目前系統還沒有依異常類型限制可用的動作（例如 `NEGATIVE_DELTA` 禁止 `ACCEPT_RAW`），這是值得加入的保護。
 
 > [!TIP]
 > **有換表紀錄時，正確值可以算出來。** 正確區間電量 =（舊表最終讀值 − 上一筆讀值）+（新表本次讀值 − 新表起始讀值）。在本例中，舊表最終讀值就是上一筆讀值、新表從 0 起算，所以正確值正好是 **12.582 kWh**。若現場確認了換表資料，用「手動修改數值 → 指定數值 12.582」搭配 `METER_EXCHANGE` reason code，會比任何推估都精確。
@@ -262,7 +265,7 @@ KWH_RANGE_TOLERANCE = 1.05          # interval kWh may not exceed rated_kW * 0.2
         ][:SPIKE_LOOKBACK_INTERVALS]
         if ref:
             base = median(ref)
-            if base > EPS and p.value > SPIKE_RATIO * base:
+            if base > EPS and p.value > rules.spike_ratio * base:
                 codes[i] |= Quality.SPIKE
 ```
 
@@ -280,7 +283,7 @@ E 的 kW 與 kWh 形成很好的對比：**同一次斷線，kW 恢復後是正�
 **為什麼用中位數？** 中位數不受少數極端值影響。若參考期間剛好有一筆偏高的值，平均數會被拉高而漏抓尖峰，中位數則幾乎不受影響。
 
 > [!CAUTION]
-> **kWh 尖峰不是「錯誤資料」，而是「放錯位置的正確資料」。** 756.876 kWh 確實是這 9 個區間的總用電量。如果推估時把 9 個區間各自獨立估算，總和不會等於 756.876，就破壞了能量守恆。本專案目前就是這樣做的，詳見 [04 · 能量守恆陷阱](04-Estimation-and-Audit-Trail)。
+> **kWh 尖峰不是「錯誤資料」，而是「放錯位置的正確資料」。** 756.876 kWh 確實是這 9 個區間的總用電量。如果推估時把 9 個區間各自獨立估算，總和不會等於 756.876，就破壞了能量守恆。本專案早期就是這樣做的，現在改為依暫存器差分分攤，詳見 [04 · 能量守恆陷阱](04-Estimation-and-Audit-Trail)。
 
 ---
 
@@ -300,7 +303,7 @@ E 的 kW 與 kWh 形成很好的對比：**同一次斷線，kW 恢復後是正�
 
 本次執行中，照明 kW 在早上 08:00 到 13:45 被凍結在 **67.492 kW**，剛好跨越上班時段的負載爬升，真實曲線應該是一路上升到約 72 kW。
 
-**偵測規則**：找出連續「完全相同」的值，長度達 `FLATLINE_MIN_INTERVALS`（8 筆 = 2 小時）就整段標記：
+**偵測規則**：找出連續「完全相同」的值，長度達到門檻（預設 `FLATLINE_MIN_INTERVALS` = 8 筆 = 2 小時）就整段標記：
 
 ```python
     # Flatline: runs of identical values (kW non-zero / kWh delta == 0)
@@ -315,7 +318,7 @@ E 的 kW 與 kWh 形成很好的對比：**同一次斷線，kW 恢復後是正�
             j += 1
         run = j - i + 1
         frozen = (abs(v) <= EPS) if is_kwh else (abs(v) > EPS)
-        if run >= FLATLINE_MIN_INTERVALS and frozen:
+        if 0 < rules.flatline_min_intervals <= run and frozen:
             for k in range(i, j + 1):
                 codes[k] |= Quality.FLATLINE
         i = j + 1
@@ -334,7 +337,7 @@ E 的 kW 與 kWh 形成很好的對比：**同一次斷線，kW 恢復後是正�
 > - **真的停機**：kWh 差分連續 2 小時為 0，可能是設備真的關機（例如假日的空調）。比較穩健的做法是同時看 kW 是否也是 0。
 > - **定值負載**：有些設備（例如由變頻器鎖定輸出的幫浦）可能非常穩定，但通常仍會有小數點後的擾動。
 >
-> 正式系統通常會讓 `FLATLINE_MIN_INTERVALS` 依電錶設定，而不是全域一個值（`config.py` 的說明也提到 *later moved to a per-meter rule table*）。
+> 所以門檻可以在「設定」為每顆電錶調整，填 0 表示不檢查，適合夜間不用電的充電樁這類電錶。儲存前可以先「預覽影響」。
 
 ---
 
@@ -359,7 +362,7 @@ E 的 kW 與 kWh 形成很好的對比：**同一次斷線，kW 恢復後是正�
         obs_kw[HVAC][j] = v
 ```
 
-**偵測規則**（第 1 輪）：kW 超過 `max_rated_kw` 或小於 0；kWh 區間量超過 `max_rated_kw × 0.25 × KWH_RANGE_TOLERANCE`。
+**偵測規則**（第 1 輪）：kW 超過 `max_rated_kw` 或小於 0；kWh 區間量超過 `max_rated_kw × 0.25 × KWH_RANGE_TOLERANCE`。電錶沒有填額定功率時，略過上限檢查。
 
 **用 kWh 交叉驗證 kW**：同一顆電錶的兩個指標可以互相印證。以下是這段期間的真實數據：
 
@@ -378,11 +381,13 @@ kW 說負載衝到 300 多，但 kWh 說平均只有 200 kW 左右。兩者矛�
 > README 的試用流程用 `INRUSH_EVENT`（啟動湧流）核准這段資料，目的是示範 `ACCEPT_RAW` 的操作流程。但從物理上看，馬達湧流通常只持續數秒，對 15 分鐘平均需量的影響很小；連續一小時超過額定、而 kWh 卻沒有反映，更像是量測問題。本專案目前**沒有**實作 kW / kWh 交叉驗證，這是很值得加入的規則。
 
 > [!TIP]
-> 前端圖表上的「額定上限」虛線，kW 畫在 `max_rated_kw`，kWh 畫在 `max_rated_kw × 0.25`（`TimeSeriesChart.tsx`）。驗證門檻則多乘了 1.05，所以 kWh 圖上**略高於虛線**的點不一定會被標記，這是預期行為。
+> 前端圖表上的「額定上限」虛線，kW 畫在 `max_rated_kw`，kWh 畫在 `max_rated_kw × 0.25`（`TimeSeriesChart.tsx`）。驗證門檻則多乘了容許倍數（預設 1.05），所以 kWh 圖上**略高於虛線**的點不一定會被標記，這是預期行為。
 
 ---
 
 ## 5. 規則參數調校指南
+
+除了 `SPIKE_LOOKBACK_INTERVALS` 是全域設定，其他參數都可以在「設定 → 各電錶的規則」為單一電錶調整，儲存後會重新判斷該電錶的既有資料。
 
 | 參數（`config.py`） | 預設值 | 調太小的風險 | 調太大的風險 |
 |---|---|---|---|
@@ -411,7 +416,7 @@ kW 說負載衝到 300 多，但 kWh 說平均只有 200 kW 左右。兩者矛�
 <details>
 <summary>Q1：<code>quality_code = 0x0214</code> 代表什麼？</summary>
 
-`0x0200`（`EST_LIKE_DAY`）+ `0x0010`（`OUT_OF_RANGE`）+ `0x0004`（`SPIKE`）。也就是：這個區間原本是斷線恢復後的尖峰、而且超過額定，後來用同類日平均推估取代。本專案中是總表 kW / kWh 恢復後的第一筆。
+`0x0200`（`EST_LIKE_DAY`）+ `0x0010`（`OUT_OF_RANGE`）+ `0x0004`（`SPIKE`）。也就是：這個區間原本是斷線恢復後的尖峰、而且超過額定，後來用同類日平均推估取代。本專案中是總表 kW 恢復後的第一筆；同一時刻的 kWh 則是 `0x2014`，因為它用的是依電錶總量分攤（`EST_ALLOCATED`）。
 </details>
 
 <details>
@@ -423,7 +428,7 @@ kW 的尖峰判斷是「恢復後第一筆 > 2.5 × 前 8 筆乾淨值的中位�
 <details>
 <summary>Q3：如果把 <code>FLATLINE_MIN_INTERVALS</code> 改成 30，會發生什麼事？要怎麼讓新規則生效？</summary>
 
-照明 kW 的凍結只有 24 筆，將不會被偵測到，`test_02` 會失敗（總數變成 28）。因為驗證是增量的，修改後必須重置資料（`python seed_data.py` 或前端「重置 Mock 資料」）才會用新規則重新驗證。
+照明 kW 的凍結只有 24 筆，將不會被偵測到，`test_02` 會失敗（總數變成 28）。`config.py` 改的是預設值，而「執行驗證」只處理新區間，所以要重置模擬資料才會套用。比較好的做法是在「設定」修改照明電錶的凍結值筆數：儲存時會立即重新判斷這顆電錶，並寫入稽核（`REVALIDATE`）。
 </details>
 
 ---

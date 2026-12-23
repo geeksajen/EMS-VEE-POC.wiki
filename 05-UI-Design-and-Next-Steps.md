@@ -2,7 +2,7 @@
 
 # 05 · UI 設計與未來發展
 
-> **本章目標**：解析前端覆核後台的 UX 設計重點（異常佇列、ECharts 多圖層疊加與框選、編輯對話框、稽核抽屜）；並列出把這個 POC 演進成商業級 EMS 的具體改造方向。
+> **本章目標**：解析前端覆核後台的 UX 設計重點（異常佇列、ECharts 多圖層疊加與框選、編輯對話框、稽核抽屜）；並回顧這個 POC 走向商業級 EMS 已完成的改造，以及還沒做的事。
 >
 > **對應程式碼**：[`App.tsx`][src-app]、[`ExceptionQueue.tsx`][src-queue]、[`TimeSeriesChart.tsx`][src-chart]、[`EditToolbar.tsx`][src-toolbar]、[`EditDialog.tsx`][src-dialog]、[`AuditDrawer.tsx`][src-audit]、[`KpiBar.tsx`][src-kpi]、[`theme.ts`][src-theme]、[`reporting.py`][src-reporting]
 
@@ -10,26 +10,38 @@
 
 ## 1. 畫面配置與元件關係
 
-覆核後台是一個單頁應用，整體配置如下（`App.tsx` 的主區塊為 `grid-cols-[340px_minmax(0,1fr)]`）：
+登入後，頂部是功能分頁：
+
+| 分頁 | 內容 | 誰看得到 | 詳見 |
+|---|---|---|---|
+| 開始使用 | 首次設定引導，四步驟都完成或略過後自動收起 | 操作員、管理員 | [08](08-Platform-and-Operations) |
+| VEE 覆核 | 異常佇列、時序圖、編輯與稽核；左側可切換到「總分錶平衡」 | 所有人 | 本章、[07](07-Reports-Closing-and-Billing) |
+| 補傳比對 | 補傳資料與現有值不一致的區間 | 所有人（操作員以上可決定） | [06](06-Import-and-Backfill) |
+| 資料體檢 | 上傳檔案、診斷、匯入 | 所有人（操作員以上可上傳） | [06](06-Import-and-Backfill) |
+| 月報與匯出 | 月報、電費試算、月結、下載 | 所有人 | [07](07-Reports-Closing-and-Billing) |
+| 設定 | 電錶、規則、契約、行事曆、自動匯入 | 所有人（只有管理員可修改） | [08](08-Platform-and-Operations) |
+| 使用者 | 帳號管理 | 管理員 | [08](08-Platform-and-Operations) |
+
+本章說明最核心的「VEE 覆核」。它的配置如下（`App.tsx` 的主區塊為 `grid-cols-[340px_minmax(0,1fr)]`）：
 
 ```text
 +------------------------------------------------------------------------+
-| Header : title | Validate | Auto-estimate | Reset mock data | Theme     |
+| Header : tabs | Validate | Auto-estimate | Reset | Theme | Account     |
 +------------------------------------------------------------------------+
 | KpiBar : [Scope] [Completeness] [Estimated] [Edited] [Unresolved]      |
 +-------------------+----------------------------------------------------+
-| ExceptionQueue    | Chart toolbar: meter | kW / kWh | layers | brush   |
-|  status toggles   +----------------------------------------------------+
-|  filters          |                                                    |
+| Points | Balance  | Chart toolbar: meter | kW / kWh | layers | brush   |
+| ExceptionQueue    +----------------------------------------------------+
+|  toggles, filters |                                                    |
 |  event cards      |            TimeSeriesChart (ECharts)               |
 |  ...              |                                                    |
 |                   +----------------------------------------------------+
-|                   | EditToolbar: selection summary | 4 actions         |
+|                   | EditToolbar: selection summary | actions           |
 +-------------------+----------------------------------------------------+
      EditDialog = modal                AuditDrawer = slides in from right
 ```
 
-所有共享狀態集中在 `App.tsx`，子元件只透過 props 與 callback 溝通：
+覆核頁的共享狀態集中在 `App.tsx`，子元件只透過 props 與 callback 溝通：
 
 ```mermaid
 flowchart LR
@@ -210,6 +222,7 @@ function computeScale(points: TelemetryPoint[], limit: number | null) {
 - **縮放保持**：`zoomRef` 記住使用者目前的縮放範圍；只有 `focus.key` 改變（例如點了新事件）時才會覆蓋。重新整理資料後畫面不會跳回全覽。
 - **Tooltip 一次看完一個區間的全貌**：原始值、電度暫存器讀數（kWh）、生效值、狀態、品質旗標（中文）、版本號。
 - **顏色不是唯一線索**：`theme.ts` 的配色經過色覺辨識（CVD）與對比度驗證，而且每個狀態都同時有圖示：● 正常、◆ 推估、✎ 人工編輯、▲ 未解決。`theme.ts` 的註解寫道：*Colour always ships with a text label / icon; it is never the only cue.*
+- **單位與額定**：電錶沒有填額定功率時，不會畫出額定上限。
 - **深色模式**：`STATUS_COLORS` 分別定義 `light` / `dark` 兩組色票，切換時保存在 localStorage。
 
 ---
@@ -218,7 +231,7 @@ function computeScale(points: TelemetryPoint[], limit: number | null) {
 
 ### 4.1 EditToolbar：先確認選了什麼
 
-選取區間後，工具列會顯示「已選取 12/15 13:00 – 15:00 · 9 筆」，並依狀態統計（例如「▲ 未解決 9」）。四個動作按鈕在沒有選取時是停用的，滑鼠移上去有說明（例如「誤判：將原始值改回 RAW_VALID」）。
+選取區間後，工具列會顯示「已選取 12/15 13:00 – 15:00 · 9 筆」，並依狀態統計（例如「▲ 未解決 9」）。動作按鈕在沒有選取時是停用的，「Σ 依電錶總量分攤」只在選取範圍包含 kWh 斷線時出現，檢視角色則不會看到按鈕；滑鼠移上去有說明（例如「誤判：將原始值改回 RAW_VALID」）。
 
 ### 4.2 EditDialog：讓每次修改都經過思考
 
@@ -228,7 +241,7 @@ function computeScale(points: TelemetryPoint[], limit: number | null) {
 | 逐點預覽表 | `preview()`：核准原始值與手動修改在前端即時計算；推估顯示「由引擎計算」 | 看到「原始值 / 目前生效值 / 新值」再決定 |
 | reason_code 必選、**不預選** | 只顯示「建議：…（點擊套用）」 | 避免一路按 Enter 送出，強迫做出有意識的判斷 |
 | comment 至少 3 字 | `canSubmit` 檢查 + 後端 `EditRequest` 再檢查一次 | 前端提升體驗、後端才是真正的防線 |
-| actor_id 記憶 | `localStorage` 的 `ems-vee.actor` | 減少重複輸入（POC 沒有登入） |
+| 顯示操作人員 | 顯示登入者的名稱與帳號，不能修改 | 後端以登入身分寫入 `actor_id`，無法冒用他人 |
 | 不可逆提醒 | 底部「所有變更將寫入 telemetry_audit_log，無法刪除。」 | 讓使用者意識到行為會被記錄 |
 | 錯誤顯示 | `api.ts` 把 FastAPI 的 422 `detail` 轉成可讀訊息，顯示在對話框內 | 不必看瀏覽器主控台 |
 
@@ -257,7 +270,7 @@ export const SUGGESTED_REASON: Record<string, string> = {
 | 設計 | 實作 | 效果 |
 |---|---|---|
 | 以「操作」為單位 | 依 `batch_id` 分組成 `Batch` | 一次框選 24 筆的編輯 = 一張卡片，而不是 24 張 |
-| 時間軸 + 顏色 | `ACTION_COLOR`：自動推估橘、人工編輯紫、人工核准藍 | 一眼分辨系統行為與人為行為 |
+| 時間軸 + 顏色 | `ACTION_COLOR`：自動推估橘、人工編輯與規則變更紫、人工核准與補傳更新藍 | 搭配動作名稱，分辨這次變更的性質 |
 | 卡片內容 | 動作、時間、👤 actor、指標、範圍、reason_code + 中文、comment | 回答「誰、何時、為何、改了哪裡」 |
 | 單筆直接顯示前後值 | `StatusTag` + 舊值 → 新值 + 版本 | 不用展開 |
 | 多筆可展開明細 | 每點的舊值、新值、狀態圖示、版本 | 需要時才看細節 |
@@ -312,172 +325,41 @@ export const SUGGESTED_REASON: Record<string, string> = {
 
 ## 8. 從 POC 走向商業級 EMS
 
-本專案已經具備 VEE 的完整骨架，但離正式上線還有一段距離。以下是四個最具體、也最值得優先投入的改造方向。
+這份 Wiki 的第一版列出四個改造方向。前三個已經完成，第四個完成了 PostgreSQL 的部分：
 
-```mermaid
-flowchart LR
-    P1["① Backfill 延遲補傳<br/>資料正確性"] --> P2["② Sum Check 總分表平衡<br/>跨電錶驗證"]
-    P2 --> P3["③ Period Lock 關帳鎖定<br/>資料治理"]
-    P3 --> P4["④ TimescaleDB<br/>規模與效能"]
-```
-
-| 方向 | 解決的問題 | 主要改動點 | 現有基礎 |
+| 方向 | 解決的問題 | 狀態 | 實作 |
 |---|---|---|---|
-| ① Backfill | 斷線恢復後補傳的資料目前會被忽略 | `validation.py` 新增視窗重驗；`AuditAction` 新增類型 | `telemetry_raw` 已支援重送（`ingested_at`） |
-| ② Sum Check | 單顆電錶看起來正常，但總表與分表對不起來 | 新驗證規則、新 quality 位元 | `meters` 已有 `is_main_meter`、`parent_meter_id` |
-| ③ Period Lock | 已出帳 / 已申報的數字可能被事後修改 | `ledger.apply_change()` 加檢查、新增 `period_locks` 表 | 單一寫入路徑；`BILLING_ADJUSTMENT` reason 已存在 |
-| ④ TimescaleDB | SQLite 無法承受上千顆電錶、多年資料 | 部署 PostgreSQL + TimescaleDB，設定 `EMS_DATABASE_URL` | `schema_postgres.sql` 已寫好；主鍵以 `time` 為首 |
+| ① 延遲補傳（Backfill） | 斷線恢復後補傳的資料被忽略 | 檔案匯入已完成；即時串流尚未支援 | `validate_imported_series()`、「補傳比對」，見 [06](06-Import-and-Backfill) |
+| ② 總分錶平衡（Sum Check） | 單顆電錶看起來正常，但總表與分表對不起來 | 已完成 | `vee/balance.py`，見 [07](07-Reports-Closing-and-Billing) |
+| ③ 關帳鎖定（Period Lock） | 已出帳、已申報的數字被事後修改 | 已完成 | `reports/closing.py`、`vee/freeze.py`，見 [07](07-Reports-Closing-and-Billing) |
+| ④ PostgreSQL / TimescaleDB | SQLite 無法承受大量電錶與多年資料 | PostgreSQL 已完成；TimescaleDB 尚未採用 | `compose.yaml`、`migrations/`，見 [08](08-Platform-and-Operations) |
 
-### 8.1 ① 延遲補傳（Backfill）
+另外也完成了：依電錶總量分攤、各電錶的規則、假日行事曆、登入與角色、月報與電費試算、Excel 與任意欄位匯入、資料夾自動匯入與通知。
 
-**現況**：`telemetry_raw` 已能接收重送資料（主鍵含 `ingested_at`），`load_raw_latest()` 也會讓最新到達者勝出。但 `run_validation()` 只為**還沒有 effective 列**的區間建立資料，所以斷線恢復後閘道器補傳上來的歷史資料，**不會**取代已經被標成 `MISSING` 或已經推估的值。
+### 8.1 實作和當初構想的差別
 
-**改造方向**：新增「針對指定視窗重新驗證」的流程，並依目前狀態決定是否覆蓋：
+| 主題 | 當初的構想 | 實際的做法 | 為什麼 |
+|---|---|---|---|
+| 總分錶平衡 | 每 15 分鐘比較，並新增 quality 位元 | 以「天」為單位即時計算，只保存人的判斷 | 單一區間雜訊太大；而且不平衡是多顆電錶之間的關係，不屬於任何一顆 |
+| 關帳鎖定 | 在 `apply_change()` 開頭檢查 | 寫入前先查，再由 SQLAlchemy 的 `before_flush` 事件把關 | 新增區間（INSERT）不經過 `apply_change()`，也必須擋下 |
+| 關帳後修正 | 記到當期的「前期調整」 | 管理員填寫原因解鎖，修正後重新送審與核准 | 流程較簡單，而且每個核准過的版本都保留 |
+| 補傳衝突 | 放進異常佇列提醒重新確認 | 獨立的「補傳比對」分頁，並排顯示兩邊的值 | 要做的是二選一，和處理異常不同 |
 
-```mermaid
-flowchart TD
-    IN["延遲資料到達<br/>telemetry_raw 追加新列"] --> W["標記受影響視窗<br/>kWh 要多含下一個區間：差分會改變"]
-    W --> RE["只對該視窗重跑<br/>derive_raw_series() + evaluate()"]
-    RE --> S{"該區間目前的 vee_status？"}
-    S -->|"FAILED_UNRESOLVED 或 ESTIMATED"| A{"新資料通過驗證？"}
-    A -->|"是"| R1["以原始值取代<br/>RAW_VALID · reason AUTO_BACKFILL"]
-    A -->|"否"| R2["更新 quality_code<br/>維持待處理"]
-    S -->|"EDITED 或人工核准"| R3["不覆蓋人工決策<br/>放入佇列：原始資料已補到，請重新確認"]
-    S -->|"RAW_VALID"| R4{"數值有變？（重送更正）"}
-    R4 -->|"是"| R3
-    R4 -->|"否"| R5["no-op"]
-    R1 --> L["全部經 ledger.apply_change()"]
-    R2 --> L
-```
-
-> [!WARNING]
-> **kWh 補傳的連鎖效應**：補上斷線期間的暫存器讀值後，原本恢復點那筆「累積 9 個區間」的 `SPIKE` 差分會變回正常的單一區間差分。所以重驗視窗必須包含**補傳資料之後的第一個已存在讀值**，否則恢復點會一直帶著過時的 `SPIKE` 標記。
-
-**實作要點**：
-- 新增 `AuditAction.BACKFILL` 與系統 reason code `AUTO_BACKFILL`（加入 `SYSTEM_REASON_CODES`，人員不可使用）。
-- **人工決策優先**：已編輯或已核准的點絕不自動覆蓋，只發出重新確認的提示。
-- 補傳後可以順便解決 [04 · 能量守恆](04-Estimation-and-Audit-Trail) 的問題，因為真實的區間值回來了。
-
-### 8.2 ② 總分表平衡檢查（Sum Check）
-
-**現況**：`meters` 表已經描述了階層：`MTR-MAIN-01` 是總表（`is_main_meter = True`），`MTR-HVAC-02` 與 `MTR-LIGHT-03` 的 `parent_meter_id` 都指向它。但目前所有驗證都只看單一電錶。
-
-**物理關係**：總表 = Σ 分表 + 未計量負載 + 線損。在 Mock 資料中，總表的真實值就是 `hv + li + ot`，其中 `other_kw()` 代表未分表計量的其他負載（約 32–60 kW）。
-
-**改造方向**：每 15 分鐘計算殘差 `residual = 總表 − Σ 分表`，並檢查它是否合理（**構想 SQL**）：
-
-```sql
--- 總分表平衡：找出「分表加總大於總表」的區間（物理上不可能）
-SELECT p.time,
-       p.value                AS main_kwh,
-       SUM(c.value)           AS children_kwh,
-       p.value - SUM(c.value) AS residual_kwh
-FROM telemetry_effective p
-JOIN meters m
-  ON m.parent_meter_id = p.meter_id
-JOIN telemetry_effective c
-  ON c.meter_id = m.meter_id
- AND c.metric_type = p.metric_type
- AND c.time = p.time
-WHERE p.metric_type = 'kWh_import'
-  AND p.vee_status <> 'FAILED_UNRESOLVED'
-  AND c.vee_status <> 'FAILED_UNRESOLVED'
-GROUP BY p.meter_id, p.time, p.value
-HAVING COUNT(c.meter_id) = (SELECT COUNT(*) FROM meters k WHERE k.parent_meter_id = p.meter_id)  -- 所有分表都有值才比較
-   AND p.value - SUM(c.value) < 0;
-```
-
-| 檢查 | 條件 | 嚴重度 |
-|---|---|---|
-| 殘差為負 | 分表加總 > 總表（超過容許誤差） | 錯誤：某顆電錶一定有問題 |
-| 殘差比例突變 | 殘差 / 總表 偏離歷史區間 | 警告：可能有分表斷線或 CT 錯誤 |
-
-**實作要點**：
-- 新增 quality 位元，例如 `SUM_CHECK = 0x0020`（低位元組還有空位）。
-- 平衡檢查是**多顆電錶之間的關係**，不屬於任何單一電錶；可以標在總表上，或另建「平衡事件」表。
-- 參與比較的點若含推估值，結論的可信度也要打折。
-- 進一步可以建立「虛擬電錶」：`其他（未計量）= 總表 − Σ 分表`，讓未計量負載也能被追蹤。
-
-### 8.3 ③ 關帳鎖定（Period Lock）
-
-**現況**：任何時間的資料都可以隨時被修改。對計費與碳盤查來說，這代表「上個月已經出帳的數字，今天可能被改掉」。
-
-**改造方向**：期間定稿後鎖定，之後的修正走「前期調整」流程。
-
-```sql
--- 構想：關帳鎖定表
-CREATE TABLE period_locks (
-    site          TEXT        NOT NULL,
-    period_start  TIMESTAMPTZ NOT NULL,   -- 當地月初 00:00 換算的 UTC
-    period_end    TIMESTAMPTZ NOT NULL,
-    locked_by     TEXT        NOT NULL,
-    locked_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (site, period_start)
-);
-```
-
-因為 `ledger.apply_change()` 是**唯一寫入路徑**，鎖定檢查只需要加在這一個地方，所有自動推估與人工編輯就都會遵守（**構想程式碼**）：
-
-```python
-# ledger.apply_change() 開頭（構想）
-    if is_period_locked(db, row.meter_id, row.time):
-        raise PeriodLockedError(f"{row.meter_id} {row.time:%Y-%m} 已關帳，請走前期調整流程")
-```
-
-**實作要點**：
-- **縱深防禦**：除了應用層檢查，也在 `telemetry_effective` 加 `BEFORE UPDATE` trigger 檢查 `period_locks`，防止繞過應用程式直接改資料庫。
-- **關帳前檢查清單**：`unresolved_points = 0`、推估佔比低於門檻、Sum Check 通過、所有 `ESTIMATED` 事件都已覆核。這些數字 `compute_kpi()` 大多已經算好了。
-- **前期調整**：鎖定後若必須修正，記錄在當期、使用 `BILLING_ADJUSTMENT` reason（已存在於 `REASON_CODES`），並需要第二人核准。
-- **前端**：鎖定期間在圖上以灰底標示，編輯按鈕停用並說明原因。
-
-### 8.4 ④ 切換至 TimescaleDB
-
-**現況**：SQLite 適合 POC，但正式環境要面對上千顆電錶、多年的資料。以 1,000 顆電錶 × 2 指標計算，每年約 7,000 萬列（1,000 × 2 × 35,040），而且 raw、effective、audit 三張表都會成長。
-
-**現有基礎**：`schema_postgres.sql` 已經寫好對應的 DDL，Schema 設計也一開始就為此做了準備：
-
-| 已具備的設計 | 為什麼重要 |
-|---|---|
-| 所有時間都是 UTC | 直接對應 `TIMESTAMPTZ` |
-| 主鍵包含 `time` | TimescaleDB 要求唯一索引必須包含分割欄位 |
-| `telemetry_audit_log` 主鍵為 `(audit_id, created_at)` | 同上，因為稽核表以 `created_at` 分割 |
-| raw 以 `meter_id, metric_type` 分段壓縮 | 同一條序列壓在一起，壓縮率高 |
-| `config.py` 讀取 `EMS_DATABASE_URL` 環境變數 | 換資料庫不需改程式碼 |
-
-**TimescaleDB 帶來的能力**：hypertable 自動分割、欄式壓縮、資料保留政策，以及最實用的 **continuous aggregate**，讓小時 / 日報表不必每次重算（**構想 SQL**）：
-
-```sql
-CREATE MATERIALIZED VIEW kwh_hourly
-WITH (timescaledb.continuous) AS
-SELECT time_bucket('1 hour', time) AS bucket,
-       meter_id,
-       sum(value) AS kwh,
-       sum(CASE WHEN vee_status = 'ESTIMATED' THEN 1 ELSE 0 END) AS estimated_points
-FROM telemetry_effective
-WHERE metric_type = 'kWh_import'
-GROUP BY bucket, meter_id;
-```
-
-> [!WARNING]
-> **遷移時的注意事項**
-> - **時區**：`UTCDateTime` 寫入的是「不帶時區的 UTC」。若資料表欄位是 `TIMESTAMPTZ`，PostgreSQL 會用連線的 `TimeZone` 設定解讀不帶時區的值。務必把連線時區設為 UTC，或改用帶時區的欄位型別。
-> - **不可變 trigger**：`models.py` 的 trigger 只在 SQLite 建立（`execute_if(dialect="sqlite")`），PostgreSQL 必須執行 `schema_postgres.sql` 中的 `forbid_mutation()` 與 `REVOKE`。
-> - **型別對應**：PostgreSQL 版使用 `ENUM`（`vee_status`、`audit_action`），ORM 端是字串欄位，需實測寫入是否相容。
-> - **延遲資料與壓縮**：補傳資料若落在已壓縮的 chunk，寫入成本較高。一個自然的搭配是「**關帳後才壓縮**」：關帳前資料還會變動，關帳後才進入壓縮。
-
-### 8.5 其他值得做的改進
+### 8.2 還沒做的事
 
 | 改進 | 說明 |
 |---|---|
-| 規則依電錶設定 | `config.py` 的參數改成資料表，每顆電錶可以有自己的凍結門檻、尖峰比例 |
+| 串流接入 | 以 MQTT / Kafka 接收即時資料，驗證改為增量串流處理；目前最接近的是每 20 秒檢查一次的匯入資料夾 |
+| TimescaleDB | 自動分割、欄式壓縮與 continuous aggregate。主鍵已包含 `time`，`schema_postgres.sql` 有參考設計。以 1,000 顆電錶 × 2 指標計算，每年約 7,000 萬列（1,000 × 2 × 35,040） |
 | 依異常類型限制動作 | 例如 `NEGATIVE_DELTA` 禁止「核准原始值」（見 [03](03-Anomaly-Patterns-and-Detection)） |
 | kW / kWh 交叉驗證 | `kWh ≈ 平均 kW × 0.25`，矛盾時標記（見 [03 · 超限值](03-Anomaly-Patterns-and-Detection)） |
-| 能量守恆分攤 | 用暫存器差分校正推估總量（見 [04](04-Estimation-and-Audit-Trail)） |
-| 假日行事曆 | 同類日推估時排除國定假日 |
 | 天氣正規化 | 空調負載以氣溫為自變數推估 |
-| 登入與權限 | `actor_id` 由身分驗證決定；角色區分檢視 / 編輯 / 核准；重大修改需四眼原則 |
-| 驗證規則版本 | 在 effective v1 記錄當時使用的規則版本，讓初始判定也可追溯 |
-| 串流接入 | 以 MQTT / Kafka 接收即時資料，驗證改為增量串流處理 |
+| 單筆修改的第二人核准 | 目前只有月結需要第二人核准 |
+| 規則版本與生效日期 | 規則變更會記錄人員、時間與內容，但一律套用到整段未鎖定的資料 |
+| 帳號整合 | 沒有「忘記密碼」信件或單一登入 |
+
+> [!NOTE]
+> **日後若採用 TimescaleDB**：補傳資料若落在已壓縮的 chunk，寫入成本較高。一個自然的搭配是「**月結後才壓縮**」：月結前資料還會變動，月結後才進入壓縮。
 
 ---
 
@@ -489,7 +371,7 @@ GROUP BY bucket, meter_id;
 4. **編輯對話框**提供逐點預覽、reason code 建議但不預選、comment 必填，並提醒變更不可刪除。
 5. **稽核抽屜**依 `batch_id` 分組、以顏色區分系統與人為行為，可一鍵跳回圖表。
 6. **完整率要和推估佔比、原始到達率一起看**。
-7. **演進方向**：Backfill（資料正確性）→ Sum Check（跨電錶驗證）→ Period Lock（治理）→ TimescaleDB（規模）。其中 Period Lock 能低成本實作，正是因為本專案從一開始就堅持「唯一寫入路徑」。
+7. **演進**：補傳、總分錶平衡、月結鎖定與 PostgreSQL 都已完成；它們能低成本加入，正是因為本專案從一開始就堅持「唯一寫入路徑」。
 
 ### 🧠 自我檢測
 
@@ -500,9 +382,9 @@ GROUP BY bucket, meter_id;
 </details>
 
 <details>
-<summary>Q2：如果要實作 Period Lock，最少需要改哪些地方？</summary>
+<summary>Q2：月結鎖定為什麼不能只在 <code>apply_change()</code> 檢查？</summary>
 
-新增 `period_locks` 表、在 `ledger.apply_change()` 開頭加鎖定檢查（因為它是唯一寫入路徑，所有推估與編輯都會經過）、在 API 層把 `PeriodLockedError` 轉成適當的 HTTP 錯誤，以及前端顯示鎖定狀態。資料庫 trigger 是建議的第二道防線。
+因為 `apply_change()` 只處理「修改」。驗證新讀值時會直接新增區間，不經過它；如果只在這裡檢查，已月結的月份仍可能多出新的區間，讓總量改變。所以寫入前先用 `frozen_months()` 排除已鎖定的月份，再由 `before_flush` 事件作為最後一道防線。
 </details>
 
 <details>
@@ -513,7 +395,7 @@ GROUP BY bucket, meter_id;
 
 ---
 
-**⬅ 上一章** [04 · 推估與稽核軌跡](04-Estimation-and-Audit-Trail) ｜ [🏠 Home](Home)
+**⬅ 上一章** [04 · 推估與稽核軌跡](04-Estimation-and-Audit-Trail) ｜ [🏠 Home](Home) ｜ **下一章 ➡** [06 · 資料匯入與補傳](06-Import-and-Backfill)
 
 [src-app]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/frontend/src/App.tsx
 [src-queue]: https://github.com/geeksajen/EMS-VEE-POC/blob/main/frontend/src/components/ExceptionQueue.tsx
